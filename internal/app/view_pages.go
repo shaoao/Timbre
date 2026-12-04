@@ -9,8 +9,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
@@ -275,7 +275,7 @@ func podcastPage(c *ui.Context, s *State) {
 		case 1:
 			markdown.Markdown(c, pod.Description, markdown.MarkdownProps{})
 			var honors []struct {
-				Title        string `json:"title"`
+				Title         string `json:"title"`
 				CampaignTitle string `json:"campaignTitle"`
 			}
 			_ = json.Unmarshal(s.honors, &honors)
@@ -322,6 +322,9 @@ func profilePage(c *ui.Context, s *State) {
 				}
 				if action.Button(c, "粉丝", action.ButtonProps{}).Clicked() {
 					s.LoadFollow("follower", user.UID)
+				}
+				if action.Button(c, "退出登录", action.ButtonProps{Size: theme.Small}).Clicked() {
+					s.AskConfirm("退出登录", "确定要退出当前账号吗？", s.Logout)
 				}
 			})
 		})

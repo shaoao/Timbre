@@ -18,16 +18,16 @@ import (
 type Route string
 
 const (
-	RouteLogin      Route = "login"
-	RouteHome       Route = "home"
-	RouteSearch     Route = "search"
+	RouteLogin        Route = "login"
+	RouteHome         Route = "home"
+	RouteSearch       Route = "search"
 	RouteSubscription Route = "subscription"
-	RouteFavorites  Route = "favorites"
-	RouteProfile    Route = "profile"
-	RouteSetting    Route = "setting"
-	RouteAbout      Route = "about"
-	RoutePodcast    Route = "podcast"
-	RoutePicks      Route = "picks"
+	RouteFavorites    Route = "favorites"
+	RouteProfile      Route = "profile"
+	RouteSetting      Route = "setting"
+	RouteAbout        Route = "about"
+	RoutePodcast      Route = "podcast"
+	RoutePicks        Route = "picks"
 )
 
 type routeEntry struct {
@@ -98,9 +98,9 @@ type State struct {
 	speakerMode bool
 	offlineMode bool
 
-	home    homeData
-	search  searchData
-	keyword string
+	home      homeData
+	search    searchData
+	keyword   string
 	searchTab int
 
 	subscriptions []api.Podcast
@@ -116,12 +116,12 @@ type State struct {
 	podcastKey    string
 	episodeKey    string
 
-	played     []api.Episode
-	mileage    api.Mileage
-	stickers   []api.Sticker
-	picks      []api.Episode
-	blocked    []api.User
-	followers  []api.User
+	played    []api.Episode
+	mileage   api.Mileage
+	stickers  []api.Sticker
+	picks     []api.Episode
+	blocked   []api.User
+	followers []api.User
 
 	comments    []api.Comment
 	commentEID  string
@@ -130,15 +130,15 @@ type State struct {
 	commentSort int
 	currentEp   api.Episode
 
-	modal    ModalKind
-	modalUID string
-	modalPID string
-	modalEID string
-	modalText string
+	modal        ModalKind
+	modalUID     string
+	modalPID     string
+	modalEID     string
+	modalText    string
 	confirmTitle string
-	confirmBody string
-	confirmYes  func()
-	modalData  json.RawMessage
+	confirmBody  string
+	confirmYes   func()
+	modalData    json.RawMessage
 
 	playerExpanded bool
 	playlistOpen   bool
@@ -146,15 +146,16 @@ type State struct {
 	speedOptions   []float64
 	speedOpen      bool
 
-	loginTab    int
-	phone       string
-	code        string
-	areaCode    string
-	qrURL       string
-	qrID        string
-	qrStatus    string
+	loginTab      int
+	phone         string
+	code          string
+	areaCode      string
+	qrURL         string
+	qrID          string
+	qrStatus      string
+	qrCreating    bool
 	sendCountdown int
-	lastSend    time.Time
+	lastSend      time.Time
 
 	proxyEnabled bool
 	proxyIP      string
@@ -172,7 +173,7 @@ func NewState(client *api.Client, backend *bridge.App, p *player.Player) *State 
 		client: client, backend: backend, player: p,
 		route: RouteHome, themeMode: viper.GetString("setting.theme"),
 		proxyEnabled: viper.GetBool("proxy.enabled"),
-		proxyIP: viper.GetString("proxy.ip"), proxyPort: viper.GetString("proxy.port"),
+		proxyIP:      viper.GetString("proxy.ip"), proxyPort: viper.GetString("proxy.port"),
 		booting: true, volumeBefore: 0.8,
 	}
 	if s.themeMode == "" {
@@ -237,11 +238,32 @@ func (s *State) Bootstrap() {
 		}
 		user, err := s.client.Profile()
 		if err != nil {
+			// A 401 does not mean the session is gone: rotate the token once
+			// before dropping back to the login screen.
+			if refreshErr := s.client.Refresh(); refreshErr == nil {
+				user, err = s.client.Profile()
+			}
+		}
+		if err != nil {
+			// Keep the testing session alive with cached profile data instead
+			// of forcing a new SMS login on every restart.
+			if cached, ok := api.CachedProfile(); ok {
+				s.mu.Lock()
+				s.user, s.loggedIn = cached, true
+				s.mu.Unlock()
+				s.LoadHome()
+				s.restoreLastPlay()
+				s.setBooting(false)
+				s.setRoute(RouteHome)
+				s.Say("网络暂不可用，已使用本地资料继续")
+				return
+			}
 			s.Say("登录状态已失效，请重新登录：" + err.Error())
 			s.setRoute(RouteLogin)
 			s.setBooting(false)
 			return
 		}
+		_ = api.CacheProfile(user)
 		s.mu.Lock()
 		s.user = user
 		s.loggedIn = true
@@ -746,7 +768,7 @@ func (s *State) LoadPicks() {
 			return
 		}
 		var days []struct {
-			Date string `json:"date"`
+			Date  string `json:"date"`
 			Picks []struct {
 				Episode api.Episode `json:"episode"`
 			} `json:"picks"`
@@ -1165,13 +1187,19 @@ func (s *State) Logout() {
 		s.mu.Lock()
 		s.loggedIn = false
 		s.user = api.User{}
+		s.qrURL, s.qrID, s.qrStatus = "", "", ""
 		s.mu.Unlock()
 		s.setRoute(RouteLogin)
+		s.Say("已退出登录")
 	})
 }
 
 func (s *State) SendCode() {
-	phone := s.Phone()
+	phone := normalizePhone(s.Phone())
+	if !validPhone(phone) {
+		s.Say("请输入正确的手机号")
+		return
+	}
 	s.goDo(func() {
 		if err := s.client.SendCode(phone, s.AreaCode()); err != nil {
 			s.Say("验证码发送失败：" + err.Error())
@@ -1196,6 +1224,25 @@ func (s *State) SendCode() {
 	})
 }
 
+func normalizePhone(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.ReplaceAll(v, " ", "")
+	return strings.ReplaceAll(v, "-", "")
+}
+
+func validPhone(v string) bool {
+	v = strings.TrimSpace(v)
+	if len(v) < 6 || len(v) > 20 {
+		return false
+	}
+	for _, r := range v {
+		if !(r >= '0' && r <= '9') && r != '+' && r != '-' && r != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *State) Countdown() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1203,12 +1250,22 @@ func (s *State) Countdown() int {
 }
 
 func (s *State) LoginWithCode() {
+	phone, code := normalizePhone(s.Phone()), s.Code()
+	if !validPhone(phone) {
+		s.Say("请输入正确的手机号")
+		return
+	}
+	if strings.TrimSpace(code) == "" {
+		s.Say("请输入验证码")
+		return
+	}
 	s.goDo(func() {
-		user, err := s.client.LoginWithCode(s.Phone(), s.Code(), s.AreaCode())
+		user, err := s.client.LoginWithCode(phone, code, s.AreaCode())
 		if err != nil {
 			s.Say("登录失败：" + err.Error())
 			return
 		}
+		_ = api.CacheProfile(user)
 		s.mu.Lock()
 		s.user = user
 		s.loggedIn = true
@@ -1220,15 +1277,39 @@ func (s *State) LoginWithCode() {
 }
 
 func (s *State) StartQRLogin() {
+	s.mu.Lock()
+	if s.qrCreating || s.qrURL != "" && (s.qrStatus == "WAITING" || s.qrStatus == "SCANNED") {
+		s.mu.Unlock()
+		return
+	}
+	s.qrCreating = true
+	s.qrURL, s.qrID, s.qrStatus = "", "", "CREATING"
+	s.mu.Unlock()
+	s.invalidate()
+
 	s.goDo(func() {
+		defer func() {
+			s.mu.Lock()
+			s.qrCreating = false
+			s.mu.Unlock()
+		}()
 		url, id, err := s.client.QRCodeCreate()
-		if err != nil {
-			s.Say("创建二维码失败：" + err.Error())
+		if err != nil || url == "" {
+			s.mu.Lock()
+			s.qrURL, s.qrID, s.qrStatus = "", "", "FAILED"
+			s.mu.Unlock()
+			if err != nil {
+				s.Say("创建二维码失败：" + err.Error())
+			} else {
+				s.Say("创建二维码失败：服务返回为空")
+			}
 			return
 		}
 		s.mu.Lock()
 		s.qrURL, s.qrID, s.qrStatus = url, id, "WAITING"
 		s.mu.Unlock()
+		s.invalidate()
+
 		go func() {
 			for i := 0; i < 120; i++ {
 				time.Sleep(time.Second)
@@ -1240,16 +1321,25 @@ func (s *State) StartQRLogin() {
 				}
 				status, access, refresh, err := s.client.QRCodeLogin(id)
 				s.mu.Lock()
+				changed := s.qrStatus != status
 				s.qrStatus = status
 				s.mu.Unlock()
-				s.invalidate()
+				if changed {
+					s.invalidate()
+				}
 				if err == nil && access != "" {
 					if err := api.SetTokens(access, refresh); err != nil {
 						s.Say("保存登录信息失败：" + err.Error())
 						return
 					}
 					user, err := s.client.Profile()
-					if err == nil {
+					if err != nil {
+						if cached, ok := api.CachedProfile(); ok {
+							user = cached
+						}
+					}
+					if user.UID != "" {
+						_ = api.CacheProfile(user)
 						s.mu.Lock()
 						s.user, s.loggedIn = user, true
 						s.mu.Unlock()
@@ -1259,6 +1349,8 @@ func (s *State) StartQRLogin() {
 					return
 				}
 				if status == "EXPIRED" || status == "USED" {
+					// Refresh silently: no button for the user to press.
+					s.StartQRLogin()
 					return
 				}
 			}
@@ -1279,9 +1371,16 @@ func (s *State) LoginTab() int {
 }
 func (s *State) SetLoginTab(v int) {
 	s.mu.Lock()
+	changed := s.loginTab != v
 	s.loginTab = v
 	s.mu.Unlock()
+	s.invalidate()
+	if changed && v == 1 {
+		// Entering the QR page creates the code immediately.
+		s.StartQRLogin()
+	}
 }
+
 func (s *State) Phone() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

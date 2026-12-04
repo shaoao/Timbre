@@ -55,7 +55,7 @@ func (s *httpSeeker) open(at int64) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "timbre/0.9.2")
+	req.Header.Set("User-Agent", "timbre/0.9.3")
 	if at > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", at))
 	}

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +17,14 @@ import (
 )
 
 const (
-	serviceBase   = "http://127.0.0.1:23020"
-	qrcodeBase    = "https://web-api.xiaoyuzhoufm.com/v1/auth/qrcode"
-	midwayAppID   = "v6worU4NnWyL"
-	accountsURL   = "https://accounts.xiaoyuzhoufm.com/"
-	userAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
-	accessTokenKey = "user.access_token"
+	serviceBase     = "http://127.0.0.1:23020"
+	qrcodeBase      = "https://web-api.xiaoyuzhoufm.com/v1/auth/qrcode"
+	midwayAppID     = "v6worU4NnWyL"
+	accountsURL     = "https://accounts.xiaoyuzhoufm.com/"
+	userAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+	accessTokenKey  = "user.access_token"
 	refreshTokenKey = "user.refresh_token"
+	profileKey      = "user.profile_json"
 )
 
 // Client talks to the local xyz business service and keeps the login session.
@@ -43,6 +46,29 @@ func SetTokens(access, refresh string) error {
 }
 
 func HasLogin() bool { return Token() != "" }
+
+// CacheProfile stores the signed-in user so a temporary API failure does not
+// throw the user back to the login screen during testing.
+func CacheProfile(u User) error {
+	b, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	viper.Set(profileKey, string(b))
+	return viper.WriteConfig()
+}
+
+func CachedProfile() (User, bool) {
+	var u User
+	raw := strings.TrimSpace(viper.GetString(profileKey))
+	if raw == "" {
+		return u, false
+	}
+	if err := json.Unmarshal([]byte(raw), &u); err != nil || u.UID == "" {
+		return u, false
+	}
+	return u, true
+}
 
 // Call POSTs to a business endpoint and decodes the `data` field into out.
 func (c *Client) Call(path string, payload any, out any) error {
@@ -224,7 +250,20 @@ func (c *Client) qrcode(action string, payload any) (qrEnvelope, error) {
 	req.Header.Set("Referer", accountsURL)
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := c.http.Do(req)
+	// QR endpoints talk to xiaoyuzhou directly, so they need the same user
+	// proxy that the update checker uses.
+	client := c.http
+	if viper.GetBool("proxy.enabled") {
+		ip, port := viper.GetString("proxy.ip"), viper.GetString("proxy.port")
+		if ip != "" && port != "" {
+			if proxy, perr := url.Parse("http://" + net.JoinHostPort(ip, port)); perr == nil {
+				transport := http.DefaultTransport.(*http.Transport).Clone()
+				transport.Proxy = http.ProxyURL(proxy)
+				client = &http.Client{Timeout: 20 * time.Second, Transport: transport}
+			}
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return qrEnvelope{}, err
 	}
@@ -279,5 +318,10 @@ func (c *Client) LoginWithCode(phone, code, areaCode string) (User, error) {
 	return data.Data, nil
 }
 
-// Logout clears the saved session.
-func Logout() error { return SetTokens("", "") }
+// Logout clears the saved session and cached profile.
+func Logout() error {
+	viper.Set(accessTokenKey, "")
+	viper.Set(refreshTokenKey, "")
+	viper.Set(profileKey, "")
+	return viper.WriteConfig()
+}

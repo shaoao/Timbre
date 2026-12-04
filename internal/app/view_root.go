@@ -78,7 +78,7 @@ func sideNav(c *ui.Context, s *State) {
 	ui.Column(c).Width(210).Shrink(0).Background(tk.BgContainerSecondary).Border(1, tk.Border).Children(func() {
 		ui.Row(c).Height(52).Shrink(0).Padding(10, 10).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Box(c).Size(28, 28).Radius(8).Background(tk.Primary).Center().Children(func() {
-				ui.Text(c, "h").TextColor(tk.PrimaryForeground).Bold()
+				ui.Text(c, "T").TextColor(tk.PrimaryForeground).Bold()
 			})
 			display.Text(c, "Timbre", display.TextProps{Strong: true}).FontSize(17)
 		})
