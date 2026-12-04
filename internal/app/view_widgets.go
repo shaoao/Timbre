@@ -197,11 +197,15 @@ func podcastTile(c *ui.Context, s *State, key any, pod api.Podcast) {
 		Cursor(ui.CursorPointer).Padding(0, 0, 6, 0).Label("打开节目 " + pod.Title)
 	hover := card.AnimateTo("hover", boolFloat(card.Hovered()), ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	card.Children(func() {
-		lift := 1 + 0.03*hover
-		box := ui.Box(c).FillWidth().AspectRatio(1).Radius(13).Clip().
-			TransformOrigin(0.5, 0.5).Perspective(760).
-			RotateX(-7*hover).RotateY(9*hover).Scale(lift, lift).
-			Shadow(0, 10+16*hover, 30, -8, ui.RGBA(0, 0, 0, 0.28+0.14*hover))
+		box := ui.Box(c).FillWidth().AspectRatio(1).Radius(13).Clip()
+		// The tilt and its shadow only exist while hovering, so a wall of
+		// covers stays cheap to paint at rest.
+		if hover > 0.002 {
+			lift := 1 + 0.03*hover
+			box = box.TransformOrigin(0.5, 0.5).Perspective(760).
+				RotateX(-7*hover).RotateY(9*hover).Scale(lift, lift).
+				Shadow(0, 10+16*hover, 30, -8, ui.RGBA(0, 0, 0, 0.28+0.14*hover))
+		}
 		box.Children(func() {
 			netimage.Image(c, pod.Image.PicURL, netimage.Options{MaxSide: 600}).Fill().Fit(ui.Cover)
 			if pod.SubscriptionCount > 0 {
