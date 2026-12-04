@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -106,6 +107,51 @@ func TestPlayerSpeedPopup(t *testing.T) {
 	if rate := s.player.Rate(); rate != 1.25 {
 		t.Fatalf("rate = %v, want 1.25", rate)
 	}
+}
+
+// The shownotes panel turns chapter timestamps into seek chips, and the top
+// bar shows the live audience instead of a "正在播放" caption.
+func TestExpandedPlayerShownotesAndLive(t *testing.T) {
+	s := testState()
+	ep := api.Episode{
+		EID: "e1", Title: "厚雪长波", Duration: 600,
+		Shownotes: json.RawMessage("<p>本期剧透</p><p>1、00:04 开场</p><p>2、05:30 正题</p>"),
+	}
+	ep.Podcast.Title = "厚雪长波"
+	_ = s.player.Load(player.Item{EID: "e1", Title: ep.Title, Duration: 600}, 0)
+	s.mu.Lock()
+	s.loggedIn = true
+	s.route = RouteHome
+	s.currentEp = ep
+	s.playerExpanded = true
+	s.playerTab = 2
+	s.liveCount = "12"
+	s.mu.Unlock()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		s.Root(c)
+	}, 1200, 800)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText("本期剧透") {
+		t.Fatalf("shownotes missing: %v", tt.Texts())
+	}
+	if !tt.HasText("12 人正在听") {
+		t.Fatalf("live audience missing: %v", tt.Texts())
+	}
+	for _, banned := range []string{"正在播放"} {
+		if tt.HasText(banned) {
+			t.Fatalf("stale caption %q still rendered", banned)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "跳转到 00:04"); !ok {
+		t.Fatalf("timestamp chip missing: %v", tt.AccessAll())
+	}
+	tt.Click("跳转到 00:04")
+	tt.Frame()
 }
 
 // Hovering the speaker opens the vertical volume rail.
