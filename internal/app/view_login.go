@@ -199,7 +199,7 @@ func webLoginOverlay(c *ui.Context, s *State) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(200).
 		Background(tk.BgLayout).Children(func() {
-		ui.Row(c).Height(48).Shrink(0).Padding(0, 12).Gap(8).AlignItems(ui.Center).
+		ui.Row(c).Height(48).Shrink(0).Padding(0, 12, 0, 76).Gap(8).AlignItems(ui.Center).
 			Background(tk.BgContainerSecondary).Border(0, tk.Border).Children(func() {
 			display.Text(c, "小宇宙网页版登录", display.TextProps{Strong: true}).FontSize(14)
 			label(c, "登录成功后会自动返回 Timbre", true)
