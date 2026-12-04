@@ -32,6 +32,10 @@ func homePage(c *ui.Context, s *State) {
 
 	greetingHero(c, s)
 
+	if len(home.EditorPicks) > 0 {
+		featuredEpisode(c, s, home.EditorPicks[0])
+	}
+
 	// Continue where the listener left off: the subscription list is already
 	// in memory, so this section costs no extra request.
 	subs := s.Subscriptions()
@@ -161,6 +165,48 @@ func greetingHero(c *ui.Context, s *State) {
 					pick := eps[int(time.Now().UnixNano())%len(eps)]
 					s.PlayEpisode(pick, true, 0)
 				}
+			}
+		})
+	})
+}
+
+// featuredEpisode is the large "today's pick" card that gives the home page
+// a focal point instead of another identical shelf.
+func featuredEpisode(c *ui.Context, s *State, ep api.Episode) {
+	tk := theme.TokensOf(c)
+	accent := episodeAccent(ep, tk.Yellow9)
+	card := ui.Row(c).FillWidth().Padding(18).Radius(18).Gap(18).AlignItems(ui.Center).
+		Background(tk.FillQuaternary).Border(1, tk.Border)
+	card.Children(func() {
+		ui.Box(c).Shrink(0).Radius(12).Shadow(0, 14, 34, -8, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
+			cover(c, "featured-cover", episodeCoverURL(ep), 132)
+		})
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				display.Tag(c, "今日精选", display.TagProps{Size: theme.Small})
+				label(c, ep.Podcast.Title, true)
+				if meta := episodeMeta(ep); meta != "" {
+					label(c, meta, true)
+				}
+			})
+			display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(19).LineHeight(1.3)
+			if desc := htmlToText(ep.Description); desc != "" {
+				display.Text(c, desc, display.TextProps{Rows: 2, Type: display.TextSecondary}).FontSize(12).LineHeight(1.6)
+			}
+		})
+		ui.Column(c).Shrink(0).Gap(8).AlignItems(ui.End).Children(func() {
+			b := ui.ButtonBase(c.Key("featured-play")).Height(34).PaddingX(18).Radius(17).
+				Row().Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Background(accent).Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Colors: true})
+			b.Children(func() {
+				ui.Icon(c, lucide.Play()).FontSize(14).TextColor(ui.Hex("#141414"))
+				display.Text(c, "立即收听", display.TextProps{Strong: true}).FontSize(12).TextColor(ui.Hex("#141414"))
+			})
+			if b.Clicked() {
+				s.PlayEpisode(ep, true, 0)
+			}
+			if action.Button(c, "收藏", action.ButtonProps{Size: theme.Small}).Clicked() {
+				s.ToggleFavorite(ep)
 			}
 		})
 	})
