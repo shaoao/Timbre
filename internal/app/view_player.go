@@ -117,7 +117,7 @@ func playerBar(c *ui.Context, s *State) {
 
 func playPill(c *ui.Context, s *State, accent ui.Color) {
 	b := ui.ButtonBase(c.Key("b-toggle")).Size(40, 40).Radius(20).Background(accent).
-		Center().Cursor(ui.CursorPointer).Transition(popTransition).
+		Center().Cursor(ui.CursorPointer).Transition(popTransition).Label("播放或暂停").
 		Shadow(0, 4, 14, 0, accent.Alpha(0.35))
 	b.Children(func() {
 		icon := lucide.Play()
@@ -134,7 +134,7 @@ func playPill(c *ui.Context, s *State, accent ui.Color) {
 // barIcon is a quiet icon control that warms up with the cover colour.
 func barIcon(c *ui.Context, key any, icon *ui.SVG, title string, size float32, color ui.Color, onClick func()) ui.Element {
 	b := ui.ButtonBase(c.Key(key)).Size(size+18, size+18).Radius((size + 18) / 2).
-		Center().Cursor(ui.CursorPointer).Transition(popTransition)
+		Center().Cursor(ui.CursorPointer).Transition(popTransition).Label(title)
 	if b.Hovered() {
 		b.Background(color.Alpha(0.12))
 	}
@@ -182,13 +182,16 @@ func speedMenu(c *ui.Context, s *State, accent ui.Color) {
 	tk := theme.TokensOf(c)
 	rate := s.player.Rate()
 	anchor := ui.ButtonBase(c.Key("b-speed")).Height(28).PaddingX(9).Radius(8).
-		Row().Gap(4).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+		Row().Gap(4).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("倍速").
 		Background(tk.FillQuaternary).Border(1, tk.Border).Transition(popTransition)
 	anchor.Children(func() {
 		display.Text(c, speedLabel(rate), display.TextProps{}).FontSize(12)
 		ui.Icon(c, lucide.ChevronDown()).FontSize(11).TextColor(tk.TextTertiary)
 	})
 	open := s.speedOpen
+	if anchor.Clicked() {
+		open = !open
+	}
 	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
 		panel.Width(96).Padding(6).Radius(12).Background(tk.BgElevated).Border(1, tk.Border).
 			AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0).AttachedOrigin().
@@ -230,14 +233,22 @@ func volumeFlyout(c *ui.Context, s *State, accent ui.Color) {
 		icon = lucide.VolumeX()
 	}
 	anchor := barIcon(c, "b-volume", icon, "音量", 17, tk.TextSecondary, nil)
-	if anchor.Hovered() {
-		s.volumeOpen = true
-	}
 	kept := s.volumeHot
 	s.volumeHot = false
-	open := s.volumeOpen && (anchor.Hovered() || kept)
+	open := s.volumeOpen
 	if anchor.Hovered() {
 		open = true
+		s.volumeLeaveAt = time.Time{}
+	} else if open && !kept {
+		if s.volumeLeaveAt.IsZero() {
+			s.volumeLeaveAt = time.Now().Add(320 * time.Millisecond)
+			time.AfterFunc(320*time.Millisecond, s.invalidate)
+		} else if time.Now().After(s.volumeLeaveAt) {
+			open = false
+			s.volumeLeaveAt = time.Time{}
+		}
+	} else if kept {
+		s.volumeLeaveAt = time.Time{}
 	}
 	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
 		panel.Width(50).Height(168).Padding(8).Radius(14).Background(tk.BgElevated).Border(1, tk.Border).
@@ -264,6 +275,7 @@ func volumeFlyout(c *ui.Context, s *State, accent ui.Color) {
 					FontSize(10).TextColor(tk.TextTertiary)
 				if panel.Hovered() {
 					s.volumeHot = true
+					s.volumeLeaveAt = time.Time{}
 					open = true
 				}
 			})
@@ -476,6 +488,12 @@ func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, 
 				livePill(c, live+" 人在听", accent, title)
 			}
 			if tab == 1 {
+				s.mu.RLock()
+				stale := s.commentEID != ep.EID
+				s.mu.RUnlock()
+				if stale {
+					s.LoadComments(ep.EID)
+				}
 				before := s.commentSort
 				action.Segmented(c, &s.commentSort, []string{"最热", "最新"}, action.SegmentedProps{})
 				if s.commentSort != before {
@@ -607,7 +625,7 @@ func playerShownotes(c *ui.Context, s *State, ep api.Episode) {
 // playCircle is the big accent transport button.
 func playCircle(c *ui.Context, s *State, accent ui.Color) {
 	b := ui.ButtonBase(c.Key("p-toggle")).Size(58, 58).Radius(29).Background(accent).
-		Center().Cursor(ui.CursorPointer).Transition(popTransition).
+		Center().Cursor(ui.CursorPointer).Transition(popTransition).Label("播放或暂停").
 		Shadow(0, 10, 26, -2, accent.Alpha(0.45))
 	b.Children(func() {
 		icon := lucide.Play()

@@ -94,6 +94,13 @@ WebView 使用独立、持久的会话，Cookie 不会与主界面混用；关�
 
 > 本项目为第三方客户端，登录行为遵循小宇宙官方接口与验证码机制；账号安全与平台规则请自行留意。
 
+## 播放页与字幕
+
+- 播放页与底部播放栏的强调色取自当前单集封面：客户端会异步采样封面中最有代表性的色相，并把它收进适合小宇宙的明度/饱和度区间；采样完成前先用节目主题色兜底。
+- 右侧面板默认显示字幕，并随播放进度高亮当前句、平滑滚动到可视区域；点击任意一句可以跳转到对应时间。
+- 字幕、评论、简介是封面下方的三个切换按钮，全部带渐显渐隐过渡。
+- 关于字幕接口：小宇宙单集详情会返回 `isTranscriptEnabled`、`transcript.mediaId`，但截至当前，`api.xiaoyuzhoufm.com` 与 `web-api.xiaoyuzhoufm.com` 上未暴露可公开读取的逐句字幕路由（客户端已探测 `/v1/episode/transcript`、`/v1/transcript`、`/v1/media/transcript` 以及 CDN 的 `.srt/.vtt/.json` 变体，均返回 404）。因此 Timbre 会先尝试这些路由，若不可用则把单集 shownotes 中的时间点解析成「时间轴」并明确标注，保证播放页仍然有可跟随的内容。
+
 ## 自动更新
 
 应用会从本仓库的 [Releases](https://github.com/shaoao/Timbre/releases) 检查更新；发布新版本时请附带以下资产之一：

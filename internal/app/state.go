@@ -167,6 +167,9 @@ type State struct {
 	// stays while the pointer is inside the panel.
 	volumeOpen bool
 	volumeHot  bool
+	// volumeLeaveAt delays closing just long enough to cross the gap
+	// between the speaker and the rail above it.
+	volumeLeaveAt time.Time
 
 	modal        ModalKind
 	modalUID     string
@@ -376,6 +379,7 @@ func (s *State) setRoute(r Route) {
 }
 
 func (s *State) Navigate(r Route, pid, uid string) {
+	s.contentScroll.Y = 0
 	s.mu.Lock()
 	if r == RoutePodcast {
 		s.pid = pid
@@ -407,6 +411,7 @@ func (s *State) Navigate(r Route, pid, uid string) {
 }
 
 func (s *State) Back() {
+	s.contentScroll.Y = 0
 	s.mu.Lock()
 	if s.at >= len(s.history)-1 {
 		s.mu.Unlock()
@@ -421,6 +426,7 @@ func (s *State) Back() {
 }
 
 func (s *State) Forward() {
+	s.contentScroll.Y = 0
 	s.mu.Lock()
 	if s.at <= 0 {
 		s.mu.Unlock()
