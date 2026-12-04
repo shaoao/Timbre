@@ -203,7 +203,11 @@ func webLoginOverlay(c *ui.Context, s *State) {
 			Background(tk.BgContainerSecondary).Border(0, tk.Border).Children(func() {
 			display.Text(c, "小宇宙网页版登录", display.TextProps{Strong: true}).FontSize(14)
 			label(c, "登录成功后会自动返回 Timbre", true)
+			if s.WebLoginStuck() {
+				display.Text(c, "页面没有加载出来，请点击刷新重试", display.TextProps{Type: display.TextWarning}).FontSize(12)
+			}
 			ui.Box(c).Grow(1)
+			flatButton(c, "刷新", false, false, s.ReloadWebLogin).Width(56).Height(30)
 			flatButton(c, "关闭", false, false, s.CloseWebLogin).Width(72).Height(30)
 		})
 		if view := s.WebLoginView(); view != nil {

@@ -37,7 +37,7 @@ func main() {
 		session := mygo.NewSession("xiaoyuzhou-web")
 		state.SetWebLoginFactory(session, func(sess *mygo.Session) (*mygo.WebView, error) {
 			return win.NewWebView(mygo.WebViewOptions{
-				URL:             "https://accounts.xiaoyuzhoufm.com/",
+				URL:             app.WebLoginURL,
 				Page:            mygo.PageOptions{Session: sess},
 				BackgroundColor: "light-dark(#ffffff, #111111)",
 			})

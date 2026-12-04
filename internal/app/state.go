@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -207,6 +208,9 @@ type State struct {
 	webSession  *mygo.Session
 	webViewMake func(*mygo.Session) (*mygo.WebView, error)
 	webPolling  bool
+	// webStuck is set when the account page never navigated away from the
+	// app's built-in frontend, which lets the overlay offer a reload.
+	webStuck bool
 
 	proxyEnabled bool
 	proxyIP      string
@@ -1947,6 +1951,28 @@ func (s *State) SetWebLoginFactory(sess *mygo.Session, make func(*mygo.Session) 
 	s.mu.Unlock()
 }
 
+// WebLoginURL is the official sign-in route served inside the fallback web
+// view. The site's root is a placeholder ("This is Template App"); the actual
+// SMS/QR form lives at /login.
+const WebLoginURL = "https://accounts.xiaoyuzhoufm.com/login?redirectURL=https%3A%2F%2Fwww.xiaoyuzhoufm.com%2F"
+
+// webLoginPageOK reports whether the embedded browser is on a real Xiaoyuzhou
+// page rather than the account site's placeholder root.
+func webLoginPageOK(current string) bool {
+	if current == "" || strings.HasPrefix(current, "mygo://") || strings.HasPrefix(current, "about:") {
+		return false
+	}
+	u, err := url.Parse(current)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	if host == "accounts.xiaoyuzhoufm.com" {
+		return u.Path != "" && u.Path != "/"
+	}
+	return strings.HasSuffix(host, "xiaoyuzhoufm.com")
+}
+
 func (s *State) IsWebLoginOpen() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1994,12 +2020,67 @@ func (s *State) OpenWebLogin() {
 		s.webView = view
 		already := s.webPolling
 		s.webPolling = true
+		s.webStuck = false
 		s.mu.Unlock()
 		s.invalidate()
+		// The URL in NewWebView is loaded asynchronously. If the page ends up
+		// on the app's own frontend (a blank/scheme-less URL), navigate it to
+		// the account site explicitly instead of leaving the template page.
+		go s.ensureWebLoginPage(view)
 		if !already {
 			s.pollWebLogin()
 		}
 	})
+}
+
+// ensureWebLoginPage checks where the web view landed shortly after creation
+// and forces the account site when the app frontend is showing instead.
+func (s *State) ensureWebLoginPage(view *mygo.WebView) {
+	if view == nil {
+		return
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if view.IsDestroyed() {
+		return
+	}
+	current := view.Page().URL()
+	if !webLoginPageOK(current) {
+		log.Printf("网页登录：当前页面是 %q，重新加载 %s", current, WebLoginURL)
+		_ = view.Page().LoadURL(WebLoginURL)
+	}
+	time.Sleep(1800 * time.Millisecond)
+	if view.IsDestroyed() {
+		return
+	}
+	current = view.Page().URL()
+	stuck := !webLoginPageOK(current)
+	s.mu.Lock()
+	if s.webView == view {
+		s.webStuck = stuck
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// ReloadWebLogin sends the embedded browser back to the account site.
+func (s *State) ReloadWebLogin() {
+	s.mu.RLock()
+	view := s.webView
+	s.mu.RUnlock()
+	if view == nil || view.IsDestroyed() {
+		return
+	}
+	_ = view.Page().LoadURL(WebLoginURL)
+	s.mu.Lock()
+	s.webStuck = false
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *State) WebLoginStuck() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.webStuck
 }
 
 func (s *State) CloseWebLogin() {
@@ -2008,6 +2089,7 @@ func (s *State) CloseWebLogin() {
 	s.webView = nil
 	s.webLogin = false
 	s.webPolling = false
+	s.webStuck = false
 	s.mu.Unlock()
 	if view != nil {
 		view.Destroy()
