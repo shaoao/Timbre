@@ -45,7 +45,6 @@ func label(c *ui.Context, text string, muted bool) ui.Element {
 }
 
 func sectionHeader(c *ui.Context, title string, actionLabel string, onAction func()) {
-	tk := theme.TokensOf(c)
 	ui.Row(c).Height(32).Shrink(0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 		display.Text(c, title, display.TextProps{Strong: true}).FontSize(17)
 		if actionLabel != "" {
@@ -54,7 +53,59 @@ func sectionHeader(c *ui.Context, title string, actionLabel string, onAction fun
 			}
 		}
 	})
-	_ = tk
+}
+
+// sectionHeaderTrailing is a section title with an arbitrary control on the
+// right, used where the action is not a plain text label.
+func sectionHeaderTrailing(c *ui.Context, title string, trailing func()) {
+	ui.Row(c).Height(32).Shrink(0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		display.Text(c, title, display.TextProps{Strong: true}).FontSize(17)
+		trailing()
+	})
+}
+
+// refreshHeader replaces the old "换一换" text with a refresh icon that spins
+// one full turn when pressed.
+func refreshHeader(c *ui.Context, s *State, title string, onClick func()) {
+	sectionHeaderTrailing(c, title, func() {
+		spinIconButton(c, s, "refresh-"+title, "点击撤销并刷新", lucide.RefreshCw(), 15, onClick)
+	})
+}
+
+type spinState struct{ until time.Time }
+
+// spinIconButton runs a short 360° turn on every click, then rests.
+func spinIconButton(c *ui.Context, s *State, key any, tooltip string, icon *ui.SVG, size float32, onClick func()) ui.Element {
+	b := ui.ButtonBase(c.Key(key)).Size(size+16, size+16).Radius((size + 16) / 2).
+		Center().Cursor(ui.CursorPointer).Label(tooltip).Transition(popTransition)
+	st := ui.Local(b, "spin", func() spinState { return spinState{} })
+	angle := float32(0)
+	if !st.until.IsZero() {
+		if left := time.Until(st.until); left > 0 {
+			angle = float32(360 * (1 - left.Seconds()/0.62))
+			s.invalidate()
+		} else {
+			st.until = time.Time{}
+		}
+	}
+	if angle != 0 {
+		b.Rotate(angle)
+	}
+	tk := theme.TokensOf(c)
+	if b.Hovered() {
+		b.Background(tk.FillSecondary)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).FontSize(size).TextColor(tk.TextSecondary)
+	})
+	if b.Clicked() {
+		st.until = time.Now().Add(620 * time.Millisecond)
+		if onClick != nil {
+			onClick()
+		}
+		s.invalidate()
+	}
+	return b
 }
 
 func iconButton(c *ui.Context, key any, icon *ui.SVG, title string, onClick func(), active bool, disabled ...bool) {
@@ -188,7 +239,86 @@ func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bo
 	}
 }
 
-// podcastTile is the responsive card used by the fill grids: a square cover
+// relativeDate renders a timestamp as "3天前", as the app does around picks.
+func relativeDate(iso string) string {
+	if iso == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04:05Z", iso)
+	}
+	if err != nil {
+		if len(iso) >= 10 {
+			return iso[:10]
+		}
+		return iso
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d小时前", int(d.Hours()))
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%d天前", int(d.Hours()/24))
+	default:
+		return t.Format("2006-01-02")
+	}
+}
+
+// likeCard is a "someone liked this moment" card: who, when, the quote, and
+// the episode it came from.
+func likeCard(c *ui.Context, s *State, key any, pick api.Pick) {
+	tk := theme.TokensOf(c)
+	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Padding(14)
+	if card.Hovered() {
+		card.Background(tk.FillSecondary)
+	} else {
+		card.Background(tk.FillQuaternary)
+	}
+	card.Radius(16).Gap(9)
+	card.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if pick.User.Avatar.Picture.PicURL != "" {
+				roundCover(c, "av", pick.User.Avatar.Picture.PicURL, 26)
+			}
+			display.Text(c, pick.User.Nickname, display.TextProps{Strong: true}).FontSize(12)
+			label(c, relativeDate(pick.PickedAt), true)
+			ui.Box(c).Grow(1)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, lucide.Heart()).FontSize(12).TextColor(ui.Hex("#8B7CF6"))
+				if pick.LikeCount > 0 {
+					display.Text(c, formatCount(pick.LikeCount), display.TextProps{}).FontSize(11).TextColor(ui.Hex("#8B7CF6"))
+				}
+			})
+		})
+		if text := strings.TrimSpace(pick.Story.Text); text != "" {
+			display.Text(c, "“"+text+"”", display.TextProps{Rows: 3}).FontSize(13).LineHeight(1.65).
+				TextColor(tk.TextSecondary)
+		}
+		mini := ui.ButtonBase(c.Key("ep")).FillWidth().Radius(12).Padding(7).Row().
+			Gap(10).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+			Background(tk.BgContainer).Transition(popTransition)
+		mini.Children(func() {
+			cover(c, "cov", episodeCoverURL(pick.Episode), 44)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				display.Text(c, pick.Episode.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(12.5)
+				label(c, pick.Episode.Podcast.Title, true)
+			})
+			ui.Icon(c, lucide.Play()).FontSize(14).TextColor(ui.Hex("#8B7CF6"))
+		})
+		if mini.Clicked() {
+			s.OpenEpisode(pick.Episode.EID)
+		}
+	})
+	if card.Clicked() {
+		s.OpenEpisode(pick.Episode.EID)
+	}
+}
+
 // that stretches to its cell and tips in 3D on hover, then the title and
 // subscriber count underneath.
 func podcastTile(c *ui.Context, s *State, key any, pod api.Podcast) {
@@ -238,7 +368,7 @@ func episodeTile(c *ui.Context, s *State, key any, ep api.Episode, showPodcast b
 	tk := theme.TokensOf(c)
 	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Padding(10)
 	card.Children(func() {
-		ui.Row(c).Gap(11).AlignItems(ui.Start).Children(func() {
+		ui.Row(c).Gap(11).AlignItems(ui.Center).Children(func() {
 			cover(c, "cover", episodeCoverURL(ep), 58)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
 				// Exactly two lines tall: a one-line title leaves the same gap,

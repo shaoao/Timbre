@@ -156,6 +156,7 @@ type Pick struct {
 	} `json:"story"`
 	User      User    `json:"user"`
 	Episode   Episode `json:"episode"`
+	PickedAt  string  `json:"pickedAt"`
 	LikeCount int     `json:"likeCount"`
 	IsLike    bool    `json:"isLike"`
 }

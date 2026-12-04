@@ -73,6 +73,7 @@ const (
 	ModalBulletin  ModalKind = "bulletin"
 	ModalMileage   ModalKind = "mileage"
 	ModalFollow    ModalKind = "follow"
+	ModalSubs      ModalKind = "subs"
 	ModalConfirm   ModalKind = "confirm"
 )
 
@@ -147,9 +148,14 @@ type State struct {
 	shownotesMD string
 	mileage     api.Mileage
 	stickers    []api.Sticker
-	picks       []api.Episode
+	pickDays    []pickDay
+	pickMore    json.RawMessage
+	picksBusy   bool
 	blocked     []api.User
 	followers   []api.User
+	followKind  string
+	profileSubs []api.Podcast
+	stickerSel  int
 
 	comments        []api.Comment
 	commentEID      string
@@ -158,6 +164,7 @@ type State struct {
 	commentsTotal   int
 	replyTo         string
 	liveCount       string
+	liveAt          time.Time
 	commentSort     int
 	currentEp       api.Episode
 
@@ -946,36 +953,115 @@ func (s *State) Stickers() []api.Sticker {
 	return append([]api.Sticker(nil), s.stickers...)
 }
 
+func (s *State) SelectSticker(i int) {
+	s.mu.Lock()
+	s.stickerSel = i
+	s.mu.Unlock()
+}
+
+func (s *State) SelectedSticker() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.stickerSel
+}
+
+// pickItem is one editorial pick: the episode, the editor's comment and a few
+// recent listeners shown as avatars.
+type pickItem struct {
+	Comment         api.Comment `json:"comment"`
+	Episode         api.Episode `json:"episode"`
+	RecentAudiences []api.User  `json:"recentAudiences"`
+}
+
+// pickDay groups the picks of a single day, which is how the history page is
+// laid out.
+type pickDay struct {
+	Date  string     `json:"date"`
+	Picks []pickItem `json:"picks"`
+}
+
 func (s *State) LoadPicks() {
+	s.mu.Lock()
+	s.pickDays = nil
+	s.pickMore = nil
+	s.picksBusy = true
+	s.mu.Unlock()
+	s.invalidate()
 	s.goDo(func() {
 		list, err := s.client.EditorPickHistory(nil)
 		if err != nil {
 			s.Say("加载精选历史失败：" + err.Error())
+			s.mu.Lock()
+			s.picksBusy = false
+			s.mu.Unlock()
 			return
 		}
-		var days []struct {
-			Date  string `json:"date"`
-			Picks []struct {
-				Episode api.Episode `json:"episode"`
-			} `json:"picks"`
-		}
+		var days []pickDay
 		_ = json.Unmarshal(list.Data, &days)
-		var eps []api.Episode
-		for _, d := range days {
-			for _, p := range d.Picks {
-				eps = append(eps, p.Episode)
-			}
-		}
 		s.mu.Lock()
-		s.picks = eps
+		s.pickDays = mergePickDays(nil, days)
+		s.pickMore = list.LoadMoreKey
+		s.picksBusy = false
 		s.mu.Unlock()
+		s.invalidate()
 	})
 }
 
-func (s *State) Picks() []api.Episode {
+// LoadMorePicks appends the next page of history, merging days that are split
+// across page boundaries.
+func (s *State) LoadMorePicks() {
+	s.mu.RLock()
+	more := append(json.RawMessage(nil), s.pickMore...)
+	busy := s.picksBusy
+	s.mu.RUnlock()
+	if busy || len(more) == 0 || string(more) == "null" {
+		return
+	}
+	s.mu.Lock()
+	s.picksBusy = true
+	s.mu.Unlock()
+	s.invalidate()
+	s.goDo(func() {
+		var key any
+		_ = json.Unmarshal(more, &key)
+		list, err := s.client.EditorPickHistory(key)
+		var days []pickDay
+		if err == nil {
+			_ = json.Unmarshal(list.Data, &days)
+		}
+		s.mu.Lock()
+		if err == nil {
+			s.pickDays = mergePickDays(s.pickDays, days)
+			s.pickMore = list.LoadMoreKey
+		}
+		s.picksBusy = false
+		s.mu.Unlock()
+		s.invalidate()
+	})
+}
+
+func mergePickDays(dst, add []pickDay) []pickDay {
+	for _, d := range add {
+		merged := false
+		for i := range dst {
+			if dst[i].Date == d.Date {
+				dst[i].Picks = append(dst[i].Picks, d.Picks...)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			dst = append(dst, d)
+		}
+	}
+	return dst
+}
+
+func (s *State) PickDays() ([]pickDay, bool, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]api.Episode(nil), s.picks...)
+	more := len(s.pickMore) > 0 && string(s.pickMore) != "null"
+	return s.pickDays, more, s.picksBusy
 }
 
 func (s *State) Search(keyword string) {
@@ -1297,9 +1383,46 @@ func (s *State) LoadFollow(kind, uid string) {
 		}
 		s.mu.Lock()
 		s.followers = users
+		s.followKind = kind
 		s.modal = ModalFollow
 		s.mu.Unlock()
 	})
+}
+
+// LoadProfileSubscriptions opens the subscription list of a user, mirroring
+// the tappable "订阅" stat on the profile.
+func (s *State) LoadProfileSubscriptions(uid string) {
+	s.goDo(func() {
+		list, err := s.client.Subscription(uid, nil)
+		if err != nil {
+			s.Say("加载订阅失败：" + err.Error())
+			return
+		}
+		var pods []api.Podcast
+		_ = json.Unmarshal(list.Data, &pods)
+		s.mu.Lock()
+		s.profileSubs = pods
+		s.modal, s.modalUID = ModalSubs, uid
+		s.mu.Unlock()
+	})
+}
+
+func (s *State) ProfileSubscriptions() []api.Podcast {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]api.Podcast(nil), s.profileSubs...)
+}
+
+func (s *State) FollowKind() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.followKind
+}
+
+func (s *State) Followers() []api.User {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]api.User(nil), s.followers...)
 }
 
 func (s *State) LoadLiveCount(eid string) {
@@ -1310,10 +1433,20 @@ func (s *State) LoadLiveCount(eid string) {
 		}
 		var d struct {
 			AudiencesCountText string `json:"audiencesCountText"`
+			Data               struct {
+				AudiencesCountText string `json:"audiencesCountText"`
+			} `json:"data"`
 		}
 		_ = json.Unmarshal(raw, &d)
+		count := d.AudiencesCountText
+		if count == "" {
+			count = d.Data.AudiencesCountText
+		}
 		s.mu.Lock()
-		s.liveCount = d.AudiencesCountText
+		if s.liveCount != count {
+			s.liveCount = count
+			s.invalidate()
+		}
 		s.mu.Unlock()
 	})
 }
@@ -1322,6 +1455,25 @@ func (s *State) LiveCount() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.liveCount
+}
+
+// TickLive refreshes the listener count while the room is open, at most every
+// half minute, so the badge stays truthful without a request storm.
+func (s *State) TickLive() {
+	if !s.PlayerExpanded() {
+		return
+	}
+	s.mu.Lock()
+	if time.Since(s.liveAt) < 30*time.Second {
+		s.mu.Unlock()
+		return
+	}
+	s.liveAt = time.Now()
+	eid := s.player.Current().EID
+	s.mu.Unlock()
+	if eid != "" {
+		s.LoadLiveCount(eid)
+	}
 }
 
 func (s *State) ReplyTo() string {
@@ -1537,8 +1689,14 @@ func (s *State) LoadTranscript(ep api.Episode) {
 			s.transcript = lines
 			s.transcriptKind = kind
 			s.transcriptLoading = false
+			// With no timeline there is nothing to follow, so the room opens
+			// on the comments instead of an empty panel.
+			if len(lines) == 0 && s.playerExpanded && s.playerTab == 0 {
+				s.playerTab = 1
+			}
 		}
 		s.mu.Unlock()
+		s.invalidate()
 	})
 }
 
@@ -2312,6 +2470,7 @@ func (s *State) OpenPodcast(pid string) {
 func (s *State) OpenStickers(uid string) {
 	s.mu.Lock()
 	s.modal, s.modalUID = ModalSticker, uid
+	s.stickerSel = -1
 	s.mu.Unlock()
 	s.LoadStickers(uid)
 }
@@ -2445,6 +2604,8 @@ func (s *State) SetPlayerExpanded(v bool) {
 		// subtitles; without this the panel only ever showed empty states.
 		if load {
 			s.LoadComments(eid)
+		}
+		if eid != "" {
 			s.LoadLiveCount(eid)
 		}
 		s.LoadTranscript(s.CurrentEpisode())

@@ -182,9 +182,41 @@ var captchaPage = template.Must(template.New("captcha").Parse(`<!doctype html>
   .status { margin-top: 16px; font-size: 13px; line-height: 1.7; color: #9b9ba3; }
   .ok { color: #4ade80; }
   .err { color: #f87171; }
-  .done { text-align: center; padding: 28px 0 8px; }
-  .done .icon { font-size: 42px; color: #4ade80; }
-  .done h2 { font-size: 18px; margin: 12px 0 8px; }
+  .done { text-align: center; padding: 6px 0 2px; }
+  .success-mark { position: relative; width: 132px; height: 132px; margin: 0 auto 2px; }
+  .success-mark .ring { position: absolute; inset: 0; border-radius: 50%;
+    border: 2px solid rgba(94, 234, 160, .38); animation: ripple 2.4s cubic-bezier(.2,.6,.3,1) infinite; }
+  .success-mark .ring:nth-child(2) { animation-delay: .8s; }
+  .success-mark .ring:nth-child(3) { animation-delay: 1.6s; }
+  .success-mark .halo { position: absolute; inset: 24px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 42%, rgba(110, 231, 183, .5), rgba(74, 222, 128, .08) 68%);
+    box-shadow: 0 0 46px rgba(74, 222, 128, .45); animation: breathe 2.8s ease-in-out infinite; }
+  .success-mark svg { position: absolute; inset: 24px; width: 84px; height: 84px; overflow: visible; }
+  .success-mark .disk { fill: rgba(16, 24, 21, .85); stroke: rgba(94, 234, 160, .65); stroke-width: 2;
+    stroke-dasharray: 264; stroke-dashoffset: 264; animation: draw 1s cubic-bezier(.65,0,.35,1) .05s forwards; }
+  .success-mark .tick { fill: none; stroke: #5eeaa0; stroke-width: 6; stroke-linecap: round; stroke-linejoin: round;
+    stroke-dasharray: 60; stroke-dashoffset: 60; animation: draw .5s cubic-bezier(.65,0,.35,1) .55s forwards;
+    filter: drop-shadow(0 0 6px rgba(94, 234, 160, .9)); }
+  .spark { position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; border-radius: 50%;
+    background: #86efac; opacity: 0; animation: burst 1.5s ease-out 1.25s forwards;
+    transform: rotate(var(--a)) translateY(0); box-shadow: 0 0 8px rgba(134, 239, 172, .9); }
+  .done h2 { font-size: 19px; margin: 10px 0 6px; opacity: 0; animation: rise .55s ease-out 1.15s forwards; }
+  .done p { opacity: 0; animation: rise .55s ease-out 1.3s forwards; margin-bottom: 16px; }
+  .done .pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px;
+    background: rgba(74, 222, 128, .12); border: 1px solid rgba(74, 222, 128, .3); color: #86efac;
+    font-size: 12px; opacity: 0; animation: rise .55s ease-out 1.45s forwards; }
+  .done .pill i { width: 6px; height: 6px; border-radius: 50%; background: #4ade80;
+    box-shadow: 0 0 8px #4ade80; animation: blink 1.4s ease-in-out infinite; }
+  @keyframes ripple { 0% { transform: scale(.62); opacity: .9; } 70% { opacity: 0; } 100% { transform: scale(1.25); opacity: 0; } }
+  @keyframes breathe { 0%, 100% { transform: scale(.92); opacity: .85; } 50% { transform: scale(1.06); opacity: 1; } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes burst { 0% { opacity: 0; transform: rotate(var(--a)) translateY(0) scale(.4); }
+    18% { opacity: 1; } 100% { opacity: 0; transform: rotate(var(--a)) translateY(var(--d)) scale(1); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) {
+    .success-mark .ring, .success-mark .halo, .spark, .done .pill i { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -198,9 +230,25 @@ var captchaPage = template.Must(template.New("captcha").Parse(`<!doctype html>
     <div class="status" id="status"></div>
   </div>
   <div id="done-view" class="done" style="display:none">
-    <div class="icon">✓</div>
+    <div class="success-mark">
+      <span class="ring"></span><span class="ring"></span><span class="ring"></span>
+      <span class="halo"></span>
+      <svg viewBox="0 0 88 88" aria-hidden="true">
+        <circle class="disk" cx="44" cy="44" r="42"></circle>
+        <path class="tick" d="M28 45.5 L39 56.5 L61 33.5"></path>
+      </svg>
+      <span class="spark" style="--a:0deg;--d:-58px"></span>
+      <span class="spark" style="--a:45deg;--d:-62px"></span>
+      <span class="spark" style="--a:90deg;--d:-54px"></span>
+      <span class="spark" style="--a:135deg;--d:-60px"></span>
+      <span class="spark" style="--a:180deg;--d:-56px"></span>
+      <span class="spark" style="--a:225deg;--d:-62px"></span>
+      <span class="spark" style="--a:270deg;--d:-54px"></span>
+      <span class="spark" style="--a:315deg;--d:-60px"></span>
+    </div>
     <h2>验证码已发送</h2>
-    <p>请回到 Timbre 输入验证码完成登录，可以关闭本页面。</p>
+    <p>短信正在路上，请回到 Timbre 输入验证码完成登录。<br>本页面可以安全关闭。</p>
+    <span class="pill"><i></i>已通过人机验证 · {{.Phone}}</span>
   </div>
 </div>
 <script>

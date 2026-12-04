@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +49,11 @@ func homePage(c *ui.Context, s *State) {
 	// builds while it is near the viewport, keeping long pages light.
 	if len(home.EditorPicks) > 0 {
 		lazySection(c, s, "home-editor", func() {
-			sectionHeader(c, "编辑精选", "", nil)
+			sectionHeaderTrailing(c, "编辑精选", func() {
+				if action.Button(c, "查看往日精选", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
+					s.Navigate(RoutePicks, "", "")
+				}
+			})
 			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
 				for i, ep := range home.EditorPicks {
 					episodeTile(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, true)
@@ -92,7 +97,7 @@ func homePage(c *ui.Context, s *State) {
 
 	if len(home.Popular) > 0 {
 		lazySection(c, s, "home-popular", func() {
-			sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
+			refreshHeader(c, s, "大家都在听", s.RefreshPopular)
 			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
 				for i, ep := range home.Popular {
 					episodeTile(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, true)
@@ -103,11 +108,12 @@ func homePage(c *ui.Context, s *State) {
 
 	if len(home.Likes) > 0 {
 		lazySection(c, s, "home-likes", func() {
-			sectionHeader(c, "TA 们的喜欢", "", nil)
-			layout.Grid(c, layout.GridProps{MaxItemWidth: 320, MaxColumns: 2, Gap: 12}).Children(func() {
+			sectionHeaderTrailing(c, "TA 们的喜欢", func() {
+				display.Text(c, "共鸣", display.TextProps{}).FontSize(12).TextColor(ui.Hex("#8B7CF6"))
+			})
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 380, MaxColumns: 2, Gap: 12}).Children(func() {
 				for i, pick := range home.Likes {
-					ep := pick.Episode
-					episodeTile(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, true)
+					likeCard(c, s, fmt.Sprintf("like-%s-%d", pick.ID, i), pick)
 				}
 			})
 		})
@@ -295,36 +301,98 @@ func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
 }
 
 // commentRow is one comment and, when expanded, its replies. Depth 0 is a
-// top-level comment; replies are indented under it.
+// top-level comment; replies are indented under it. There is no card surface:
+// comments sit directly on the page background.
 func commentRow(c *ui.Context, s *State, key any, cm api.Comment, depth int) {
 	tk := theme.TokensOf(c)
-	pad := float32(12)
+	pad := float32(10)
 	if depth > 0 {
-		pad = 8
+		pad = 6
 	}
-	card := layout.Block(c.Key(key), layout.BlockProps{}).FillWidth().Padding(pad).Gap(8)
-	card.Children(func() {
+	ui.Column(c).Key(key).FillWidth().Padding(pad, pad, pad, pad).Gap(6).Children(func() {
 		ui.Row(c).Gap(9).AlignItems(ui.Start).Children(func() {
 			if cm.Author.Avatar.Picture.PicURL != "" {
-				roundCover(c, fmt.Sprintf("%v-avatar", key), cm.Author.Avatar.Picture.PicURL, 30)
+				roundCover(c, "av", cm.Author.Avatar.Picture.PicURL, boolSize(depth == 0, 32, 26))
 			} else {
-				display.Avatar(c, cm.Author.Nickname, display.AvatarProps{Size: 30})
+				display.Avatar(c, cm.Author.Nickname, display.AvatarProps{Size: boolSize(depth == 0, 32, 26)})
 			}
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					display.Text(c, cm.Author.Nickname, display.TextProps{Strong: true}).FontSize(12).TextColor(tk.TextSecondary)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(5).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					display.Text(c, cm.Author.Nickname, display.TextProps{Strong: true}).FontSize(12).
+						TextColor(tk.TextSecondary)
 					if cm.Pinned {
 						display.Tag(c, "置顶", display.TagProps{Size: theme.Small})
 					}
+					if cm.IPLoc != "" {
+						ipBadge(c, cm.IPLoc)
+					}
+					label(c, relativeDate(cm.CreatedAt), true)
 				})
-				if cm.Text != "" {
-					display.Text(c, cm.Text, display.TextProps{Rows: 8}).FontSize(13).LineHeight(1.6)
-				}
+				commentBody(c, s, cm.Text)
 				commentActions(c, s, cm, key)
 				commentReplies(c, s, key, cm)
 			})
 		})
 	})
+}
+
+// commentBody shows the text, lifting a leading "12:34" into an underlined,
+// clickable seek chip as Xiaoyuzhou does.
+func commentBody(c *ui.Context, s *State, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	m := timestampLeadRE.FindStringSubmatch(text)
+	if m == nil {
+		display.Text(c, text, display.TextProps{Rows: 12}).FontSize(13).LineHeight(1.65)
+		return
+	}
+	rest := strings.TrimSpace(m[7])
+	var secs float64
+	clock := ""
+	if m[2] != "" {
+		clock = fmt.Sprintf("%s:%s:%s", m[2], m[3], m[4])
+		h, _ := strconv.Atoi(m[2])
+		mi, _ := strconv.Atoi(m[3])
+		se, _ := strconv.Atoi(m[4])
+		secs = float64(h*3600 + mi*60 + se)
+	} else {
+		clock = fmt.Sprintf("%s:%s", m[5], m[6])
+		mi, _ := strconv.Atoi(m[5])
+		se, _ := strconv.Atoi(m[6])
+		secs = float64(mi*60 + se)
+	}
+	accent := ui.Hex("#8B7CF6")
+	ui.Row(c).Gap(6).AlignItems(ui.Start).Wrap().Children(func() {
+		b := ui.ButtonBase(c.Key("c-ts")).Height(20).PaddingX(3).Radius(4).Cursor(ui.CursorPointer).
+			Label("跳转到 " + clock)
+		b.Children(func() {
+			display.Text(c, clock, display.TextProps{Strong: true, Underline: true}).
+				FontSize(12.5).TextColor(accent)
+		})
+		if b.Clicked() {
+			s.player.Seek(secs + 0.05)
+		}
+		if rest != "" {
+			display.Text(c, rest, display.TextProps{Rows: 12}).FontSize(13).LineHeight(1.65).Grow(1).Basis(0)
+		}
+	})
+}
+
+func ipBadge(c *ui.Context, loc string) {
+	tk := theme.TokensOf(c)
+	ui.Row(c).Height(17).PaddingX(5).Radius(4).AlignItems(ui.Center).
+		Background(tk.FillTertiary).Children(func() {
+		display.Text(c, "IP属地："+loc, display.TextProps{}).FontSize(9.5).TextColor(tk.TextTertiary)
+	})
+}
+
+func boolSize(b bool, yes, no float32) float32 {
+	if b {
+		return yes
+	}
+	return no
 }
 
 // commentActions shows like, reply and collect as quiet icon controls, as the
@@ -383,7 +451,8 @@ func commentIcon(c *ui.Context, s *State, key any, icon *ui.SVG, count string, a
 	}
 }
 
-// commentReplies folds the thread away, loading it the first time it opens.
+// commentReplies shows a tinted preview of the thread while folded, and the
+// full replies once opened.
 func commentReplies(c *ui.Context, s *State, key any, cm api.Comment) {
 	tk := theme.TokensOf(c)
 	replies, open, loading := s.Replies(cm)
@@ -394,39 +463,47 @@ func commentReplies(c *ui.Context, s *State, key any, cm api.Comment) {
 	if total == 0 && len(replies) == 0 {
 		return
 	}
-	labelText := fmt.Sprintf("展开 %d 条回复", total)
-	if open {
-		labelText = "收起回复"
-	}
-	toggle := ui.ButtonBase(c.Key(fmt.Sprintf("%v-replies-toggle", key))).Height(24).PaddingX(6).
-		Radius(7).Row().Gap(4).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(labelText)
-	toggle.TextColor(tk.TextTertiary)
-	if toggle.Hovered() {
-		toggle.Background(tk.FillSecondary)
-	}
-	toggle.Children(func() {
-		icon := lucide.ChevronDown()
-		if open {
-			icon = lucide.ChevronUp()
-		}
-		ui.Icon(c, icon).FontSize(12).TextColor(tk.TextTertiary)
-		display.Text(c, labelText, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
-	})
-	if toggle.Clicked() {
-		s.ToggleReplies(cm)
-	}
+	accent := ui.Hex("#8B7CF6")
 	if !open {
-		return
-	}
-	if loading && len(replies) == 0 {
-		ui.Row(c).Padding(6, 4).Children(func() {
-			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+		preview := replies
+		if len(preview) > 2 {
+			preview = preview[:2]
+		}
+		block := ui.ButtonBase(c.Key(fmt.Sprintf("%v-replies", key))).FillWidth().Column().
+			AlignItems(ui.Start).Gap(3).Padding(8, 10).Radius(10).
+			Background(accent.Alpha(0.07)).Cursor(ui.CursorPointer).
+			Label(fmt.Sprintf("展开 %d 条回复", total))
+		block.Children(func() {
+			for _, reply := range preview {
+				display.Text(c, fmt.Sprintf("%s：%s", reply.Author.Nickname, reply.Text),
+					display.TextProps{Rows: 1}).FontSize(11.5).LineHeight(1.5).TextColor(tk.TextSecondary)
+			}
+			ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+				display.Text(c, fmt.Sprintf("共 %d 条回复", total), display.TextProps{}).
+					FontSize(11).TextColor(accent)
+				ui.Icon(c, lucide.ChevronRight()).FontSize(11).TextColor(accent)
+			})
 		})
+		if block.Clicked() {
+			s.ToggleReplies(cm)
+		}
 		return
 	}
-	ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 0, 8).Children(func() {
+	ui.Column(c).FillWidth().Gap(2).Padding(0, 0, 0, 4).Children(func() {
+		if loading && len(replies) == 0 {
+			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+		}
 		for i, reply := range replies {
 			commentRow(c, s, fmt.Sprintf("%v-r-%s-%d", key, reply.ID, i), reply, 1)
+		}
+		collapse := ui.ButtonBase(c.Key(fmt.Sprintf("%v-fold", key))).Height(22).PaddingX(4).
+			Row().Gap(3).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("收起回复")
+		collapse.Children(func() {
+			ui.Icon(c, lucide.ChevronUp()).FontSize(11).TextColor(accent)
+			display.Text(c, "收起回复", display.TextProps{}).FontSize(11).TextColor(accent)
+		})
+		if collapse.Clicked() {
+			s.ToggleReplies(cm)
 		}
 	})
 }
@@ -581,7 +658,7 @@ func profilePage(c *ui.Context, s *State) {
 		ui.Row(c).Gap(10).Wrap().Children(func() {
 			statPill(c, "关注", formatCount(stats.FollowingCount), func() { s.LoadFollow("following", user.UID) })
 			statPill(c, "粉丝", formatCount(stats.FollowerCount), func() { s.LoadFollow("follower", user.UID) })
-			statPill(c, "订阅", formatCount(stats.SubscriptionCount), nil)
+			statPill(c, "订阅", formatCount(stats.SubscriptionCount), func() { s.LoadProfileSubscriptions(user.UID) })
 			statPill(c, "收听时长", formatListening(stats.TotalPlayedSeconds), nil)
 		})
 	})
@@ -767,15 +844,100 @@ func settingsPage(c *ui.Context, s *State) {
 }
 
 func picksPage(c *ui.Context, s *State) {
-	pageHeading(c, "往日精选", "编辑精选历史")
-	eps := s.Picks()
-	if len(eps) == 0 {
+	pageHeading(c, "往日精选", "编辑每天挑出的单集，向下滑会继续加载")
+	days, more, busy := s.PickDays()
+	if len(days) == 0 {
+		if busy {
+			ui.Column(c).FillWidth().Padding(50, 0).AlignItems(ui.Center).Gap(10).Children(func() {
+				feedback.Spin(c, feedback.SpinProps{Size: theme.Large}, nil)
+				label(c, "正在翻出往日的精选…", true)
+			})
+			return
+		}
 		emptyState(c, "暂无历史精选", "")
 		return
 	}
-	for i, ep := range eps {
-		episodeRow(c, s, fmt.Sprintf("pick-%s-%d", ep.EID, i), ep, true, false)
+	lazyRows(c, s, "pick-days", len(days), 6, func(i int) {
+		renderPickDay(c, s, i, days[i])
+	})
+	end := ui.Box(c).FillWidth().Height(1)
+	if more && !busy && end.Bounds().Y > 0 && end.Bounds().Y < s.viewBottom+400 {
+		s.LoadMorePicks()
 	}
+	if busy {
+		ui.Row(c).FillWidth().Justify(ui.Center).Padding(14, 0).Children(func() {
+			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+		})
+	} else if !more {
+		ui.Row(c).FillWidth().Justify(ui.Center).Padding(14, 0).Children(func() {
+			label(c, "— 已经到最早的一天了 —", true)
+		})
+	}
+}
+
+func renderPickDay(c *ui.Context, s *State, index int, day pickDay) {
+	tk := theme.TokensOf(c)
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(6, 0, 0, 0).Children(func() {
+		ui.Box(c).Size(4, 18).Radius(2).Background(ui.Hex("#8B7CF6"))
+		display.Text(c, formatPickDate(day.Date), display.TextProps{Strong: true}).FontSize(20)
+		label(c, fmt.Sprintf("共 %d 期", len(day.Picks)), true)
+		ui.Box(c).Grow(1)
+	})
+	layout.Grid(c, layout.GridProps{MaxItemWidth: 430, MaxColumns: 2, Gap: 12}).Children(func() {
+		for j, item := range day.Picks {
+			pickDayCard(c, s, fmt.Sprintf("pd-%d-%d", index, j), item)
+		}
+	})
+	_ = tk
+}
+
+// pickDayCard is one editorial pick with the editor's comment, styled with the
+// violet accent the reference uses for 精选.
+func pickDayCard(c *ui.Context, s *State, key any, item pickItem) {
+	tk := theme.TokensOf(c)
+	accent := ui.Hex("#8B7CF6")
+	ep := item.Episode
+	card := ui.ButtonBase(c.Key(key)).FillWidth().Row().Gap(12).Padding(10).Radius(14).
+		Cursor(ui.CursorPointer).AlignItems(ui.Start).Transition(popTransition).Label("打开单集 " + ep.Title)
+	if card.Hovered() {
+		card.Background(tk.FillSecondary)
+	}
+	card.Children(func() {
+		ui.Box(c).Shrink(0).Radius(10).Shadow(0, 8, 22, -8, ui.RGBA(0, 0, 0, 0.26)).Children(func() {
+			cover(c, "cover", episodeCoverURL(ep), 88)
+		})
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+			display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(14).
+				LineHeight(1.35).TextColor(accent)
+			label(c, fmt.Sprintf("%s · %s", ep.Podcast.Title, formatDuration(float64(ep.Duration))), true)
+			if text := strings.TrimSpace(item.Comment.Text); text != "" {
+				ui.Row(c).Gap(7).AlignItems(ui.Start).Padding(6, 6).Radius(9).
+					Background(accent.Alpha(0.08)).Children(func() {
+					if item.Comment.Author.Avatar.Picture.PicURL != "" {
+						roundCover(c, "qav", item.Comment.Author.Avatar.Picture.PicURL, 18)
+					}
+					display.Text(c, "“"+text+"”", display.TextProps{Rows: 2}).FontSize(11.5).
+						LineHeight(1.55).TextColor(tk.TextSecondary).Grow(1).Basis(0)
+				})
+			}
+		})
+	})
+	if card.Clicked() {
+		s.OpenEpisode(ep.EID)
+	}
+}
+
+// formatPickDate turns "2026-12-04" into "12月4日 · 周四".
+func formatPickDate(iso string) string {
+	t, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		if len(iso) >= 10 {
+			return iso[:10]
+		}
+		return iso
+	}
+	week := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}[int(t.Weekday())]
+	return fmt.Sprintf("%d月%d日 · %s", int(t.Month()), t.Day(), week)
 }
 
 func aboutPage(c *ui.Context, s *State) {

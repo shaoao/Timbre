@@ -133,19 +133,19 @@ func dominantAccent(img image.Image) (ui.Color, bool) {
 	g := sums[best][1] / weights[best]
 	bl := sums[best][2] / weights[best]
 	h, s, v := rgbToHSV(r, g, bl)
-	// Keep the hue, but make every cover land in the same tasteful band so
-	// neon covers do not glow and grey covers still read as a colour.
-	if s < 0.42 {
-		s = 0.42
+	// Keep the hue, but land every cover in a fresh, lively band: Xiaoyuzhou's
+	// palette is bright rather than muddy, so the accent never reads as black.
+	if s < 0.48 {
+		s = 0.48
 	}
-	if s > 0.72 {
-		s = 0.72
+	if s > 0.82 {
+		s = 0.82
 	}
-	if v < 0.46 {
-		v = 0.46
+	if v < 0.54 {
+		v = 0.54
 	}
-	if v > 0.70 {
-		v = 0.70
+	if v > 0.82 {
+		v = 0.82
 	}
 	r, g, bl = hsvToRGB(h, s, v)
 	return ui.RGB(byte(r*255), byte(g*255), byte(bl*255)), true

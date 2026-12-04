@@ -50,13 +50,9 @@ func playerBar(c *ui.Context, s *State) {
 	duration := max(s.player.Duration(), float64(item.Duration))
 
 	ui.Column(c).Shrink(0).Background(tk.BgContainer).Border(1, tk.Border).Children(func() {
-		// The hairline progress rail sits on the very top edge.
-		ui.Row(c).Height(10).Shrink(0).Children(func() {
-			pos := s.player.Position()
-			if accentSlider(c, &pos, 0, max(duration, 1), accent, 10, 0).Changed() {
-				s.player.Seek(pos)
-			}
-		})
+		// The hairline progress rail sits on the very top edge and reveals the
+		// exact time under the pointer.
+		barProgress(c, s, accent, duration)
 		ui.Row(c).Height(76).Padding(6, 14).Gap(16).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Width(292).Shrink(0).Gap(10).AlignItems(ui.Center).Children(func() {
 				info := ui.ButtonBase(c.Key("player-info")).Grow(1).Basis(0).MinWidth(0).Row().
@@ -87,17 +83,19 @@ func playerBar(c *ui.Context, s *State) {
 				iconButton(c, "fav", lucide.Heart(), "收藏", func() { s.ToggleFavorite(ep) }, ep.IsFavorited)
 			})
 
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+			// Time, transport and duration share one centred row so every
+			// control sits on the same vertical axis.
+			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Row(c).Width(46).Shrink(0).Justify(ui.End).Children(func() {
 					label(c, formatDuration(s.player.Position()), true)
-					label(c, formatDuration(duration), true)
 				})
-				ui.Row(c).Gap(18).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					barIcon(c, "b-prev", lucide.SkipBack(), "上一集", 15, tk.TextSecondary, func() { s.PlaySibling(-1) })
-					barIcon(c, "b-back15", lucide.RotateCcw(), "后退 15 秒", 14, tk.TextSecondary, func() { s.player.Skip(-15) })
-					playPill(c, s, accent)
-					barIcon(c, "b-next", lucide.SkipForward(), "下一集", 15, tk.TextSecondary, func() { s.PlaySibling(1) })
-					barIcon(c, "b-fwd30", lucide.RotateCw(), "前进 30 秒", 14, tk.TextSecondary, func() { s.player.Skip(30) })
+				barIcon(c, "b-prev", lucide.SkipBack(), "上一集", 15, tk.TextSecondary, func() { s.PlaySibling(-1) })
+				barIcon(c, "b-back15", lucide.RotateCcw(), "后退 15 秒", 14, tk.TextSecondary, func() { s.player.Skip(-15) })
+				playPill(c, s, accent)
+				barIcon(c, "b-next", lucide.SkipForward(), "下一集", 15, tk.TextSecondary, func() { s.PlaySibling(1) })
+				barIcon(c, "b-fwd30", lucide.RotateCw(), "前进 30 秒", 14, tk.TextSecondary, func() { s.player.Skip(30) })
+				ui.Row(c).Width(46).Shrink(0).Children(func() {
+					label(c, formatDuration(duration), true)
 				})
 			})
 
@@ -111,6 +109,36 @@ func playerBar(c *ui.Context, s *State) {
 	})
 }
 
+// barProgress is the scrub rail on the bar's top edge. Hovering it follows the
+// pointer with the exact time, so you can aim before clicking.
+func barProgress(c *ui.Context, s *State, accent ui.Color, duration float64) {
+	tk := theme.TokensOf(c)
+	row := ui.Row(c).Height(10).Shrink(0)
+	row.Children(func() {
+		pos := s.player.Position()
+		if accentSlider(c, &pos, 0, max(duration, 1), accent, 10, 0).Changed() {
+			s.player.Seek(pos)
+		}
+		x, _, over := row.PointerPosition()
+		if !over {
+			return
+		}
+		b := row.Bounds()
+		if b.W <= 0 || duration <= 0 {
+			return
+		}
+		frac := math.Min(math.Max(float64(x/b.W), 0), 1)
+		at := frac * duration
+		left := math.Min(math.Max(float64(x)-30, 4), float64(b.W)-64)
+		ui.Row(c).Absolute().Left(float32(left)).Top(-26).Height(20).PaddingX(7).Radius(6).
+			AlignItems(ui.Center).Background(tk.BgElevated).Border(1, tk.Border).Children(func() {
+			display.Text(c, formatDuration(at), display.TextProps{Strong: true}).FontSize(11)
+		})
+		ui.Box(c).Absolute().Left(x - 0.5).Top(-2).Width(1).Height(14).Background(accent)
+	})
+}
+
+// playPill is the round play/pause button in the middle of the bar.
 func playPill(c *ui.Context, s *State, accent ui.Color) {
 	b := ui.ButtonBase(c.Key("b-toggle")).Size(40, 40).Radius(20).Background(accent).
 		Center().Cursor(ui.CursorPointer).Transition(popTransition).Label("播放或暂停").
@@ -183,7 +211,7 @@ func speedMenuWith(c *ui.Context, s *State, accent ui.Color, placement overlay.P
 	rate := s.player.Rate()
 	anchor := ui.ButtonBase(c.Key("b-speed")).Height(28).PaddingX(9).Radius(8).
 		Row().Gap(4).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("倍速").
-		Background(tk.FillQuaternary).Border(1, tk.Border).Transition(popTransition)
+		Background(tk.FillQuaternary).Transition(popTransition)
 	anchor.Children(func() {
 		display.Text(c, speedLabel(rate), display.TextProps{}).FontSize(12)
 		ui.Icon(c, lucide.ChevronDown()).FontSize(11).TextColor(tk.TextTertiary)
@@ -327,16 +355,24 @@ func expandedPlayer(c *ui.Context, s *State) {
 	ep := s.CurrentEpisode()
 	accent := episodeAccent(ep, podcastTint(ep, tk.Yellow9))
 
-	// A deep tint of the cover's own colour, never white: the room stays dark
-	// but clearly belongs to the artwork on screen.
-	base := ui.Hex("#0B0C10")
-	bg := accent.MixOklab(base, 0.84)
-	title := ui.Hex("#F6F4EF")
-	muted := ui.Hex("#A6A39B")
-	line := ui.Hex("#FFFFFF").Alpha(0.10)
+	// A rich tint of the cover's own colour instead of a heavy black: the room
+	// shifts colour with the artwork the way Xiaoyuzhou does, staying bright at
+	// the top and only settling down near the controls for legibility.
+	base := ui.Hex("#1A1C24")
+	midBase := ui.Hex("#14151B")
+	top := accent.MixOklab(base, 0.34)
+	mid := accent.MixOklab(midBase, 0.62)
+	bottom := accent.MixOklab(ui.Hex("#0B0C10"), 0.82)
+	title := ui.Hex("#FBF9F3")
+	muted := ui.Hex("#C4C0B8")
+	line := ui.Hex("#FFFFFF").Alpha(0.12)
 
 	panel := ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(60).
-		TextColor(title).Background(bg).Transition(playerFade)
+		TextColor(title).LinearGradient(ui.LinearGradient{Angle: 165, Stops: []ui.GradientStop{
+		{Color: top, At: 0},
+		{Color: mid, At: 0.58},
+		{Color: bottom, At: 1},
+	}}).Transition(playerFade)
 	panel.Children(func() {
 		ui.Column(c).Fill().Padding(8, 30, 22, 30).Children(func() {
 			playerTopBar(c, s, accent, title, muted)
@@ -396,10 +432,6 @@ func playerLeft(c *ui.Context, s *State, item player.Item, accent, title, muted,
 			Shadow(0, 26, 64, -10, ui.RGBA(0, 0, 0, 0.45)).Children(func() {
 			netimage.Image(c.Key("big-cover"), item.Cover, netimage.Options{MaxSide: 900}).Fill().Fit(ui.Cover).
 				Radius(20)
-			ui.Row(c).Absolute().Bottom(12).Right(12).Gap(6).Children(func() {
-				coverAction(c, s, "cover-comments", lucide.MessageCircle(), "评论", 1, accent)
-				coverAction(c, s, "cover-notes", lucide.AlignLeft(), "简介", 2, accent)
-			})
 		})
 
 		ui.Column(c).WidthPercent(100).MaxWidth(460).Gap(6).Children(func() {
@@ -525,7 +557,7 @@ func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, 
 				if s.commentSort != before {
 					s.LoadComments(ep.EID)
 				}
-				barIcon(c, "p-refresh", lucide.RefreshCw(), "刷新", 15, muted, func() {
+				spinIconButton(c, s, "p-refresh", "刷新", lucide.RefreshCw(), 15, func() {
 					s.LoadComments(ep.EID)
 					s.LoadLiveCount(ep.EID)
 				})
@@ -625,19 +657,23 @@ func coverAction(c *ui.Context, s *State, key any, icon *ui.SVG, name string, ta
 }
 
 func playerComments(c *ui.Context, s *State, ep api.Episode, accent ui.Color) {
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
-		placeholder := "写下你的评论…"
-		if s.ReplyTo() != "" {
-			placeholder = "回复评论…"
-		}
-		field.Input(c, &s.modalText, field.InputProps{Placeholder: placeholder}).Grow(1)
-		if action.Button(c, "发送", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
-			text := s.modalText
-			s.mu.Lock()
-			s.modalText = ""
-			s.mu.Unlock()
-			s.CreateComment(text, s.ReplyTo())
-		}
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			placeholder := "写下你的评论…"
+			if s.ReplyTo() != "" {
+				placeholder = "回复评论…"
+			}
+			field.Input(c, &s.modalText, field.InputProps{Placeholder: placeholder, Variant: field.InputBorderless}).
+				Grow(1).Basis(0)
+			if action.Button(c, "发送", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+				text := s.modalText
+				s.mu.Lock()
+				s.modalText = ""
+				s.mu.Unlock()
+				s.CreateComment(text, s.ReplyTo())
+			}
+		})
+		ui.Row(c).FillWidth().Height(1).Background(theme.TokensOf(c).Border)
 	})
 	layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
 		comments, total, more, loading := s.CommentsPage()
@@ -723,11 +759,12 @@ func shownotesRich(c *ui.Context, s *State, text string, accent ui.Color) {
 				if number != "" {
 					display.Text(c, number+"、", display.TextProps{}).FontSize(13).TextColor(tk.TextTertiary)
 				}
-				chip := ui.ButtonBase(c.Key(fmt.Sprintf("ts-%d", i))).Height(22).PaddingX(8).Radius(6).
+				chip := ui.ButtonBase(c.Key(fmt.Sprintf("ts-%d", i))).Height(22).PaddingX(4).Radius(4).
 					AlignItems(ui.Center).Cursor(ui.CursorPointer).Transition(popTransition).
-					Background(accent.Alpha(0.16)).Label("跳转到 " + clock)
+					Label("跳转到 " + clock)
 				chip.Children(func() {
-					display.Text(c, clock, display.TextProps{Strong: true}).FontSize(12).TextColor(accent)
+					display.Text(c, clock, display.TextProps{Strong: true, Underline: true}).
+						FontSize(12.5).TextColor(accent)
 				})
 				if chip.Clicked() {
 					s.player.Seek(secs + 0.05)

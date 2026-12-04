@@ -108,42 +108,31 @@ func modalHost(c *ui.Context, s *State) {
 			podcastContent(c, s, pod, eps)
 		})
 	case ModalSticker:
-		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 460, Title: "贴纸库"}, func() {
+		if feedback.Modal(c, &open, feedback.ModalProps{Title: "贴纸库", Width: 812, NoFooter: true}, func() {
 			stickers := s.Stickers()
 			if len(stickers) == 0 {
 				emptyState(c, "还没有贴纸", "多听节目就有机会获得")
 				return
 			}
-			tk := theme.TokensOf(c)
-			layout.ScrollArea(c, layout.ScrollAreaProps{}, func() {
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 130, MaxColumns: 3}).Children(func() {
-					for i, sticker := range stickers {
-						card := ui.ButtonBase(c.Key(fmt.Sprintf("sticker-%d", i))).Width(124).Padding(6).
-							Column().Gap(6).AlignItems(ui.Center).Radius(14).
-							Cursor(ui.CursorPointer).Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Colors: true, Shadows: true})
-						hover := card.AnimateTo("hover", boolFloat(card.Hovered()), ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
-						press := card.AnimateTo("press", boolFloat(card.Pressed()), ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut})
-						lift := 1 + 0.035*hover - 0.045*press
-						card.Scale(lift, lift)
-						if card.Hovered() {
-							card.Background(tk.FillSecondary)
-						}
-						card.Children(func() {
-							cover(c, "sticker", sticker.Image.PicURL, 104)
-							display.Text(c, sticker.Name, display.TextProps{Rows: 1}).FontSize(13)
-							label(c, sticker.Issuer, true)
-						})
-						if card.Clicked() {
-							number := sticker.Number
-							if number != "" {
-								number = " · No." + number
+			sel := s.SelectedSticker()
+			if sel >= len(stickers) {
+				sel = -1
+			}
+			ui.Row(c).Gap(18).Height(420).AlignItems(ui.Stretch).Children(func() {
+				ui.Column(c).Width(470).Shrink(0).Children(func() {
+					layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
+						layout.Grid(c, layout.GridProps{MaxItemWidth: 142, MaxColumns: 3, Gap: 8}).Children(func() {
+							for i, sticker := range stickers {
+								stickerTile(c, s, i, sticker, i == sel)
 							}
-							s.Say("贴纸「" + sticker.Name + "」" + number)
-						}
-					}
+						})
+					}).Height(420)
 				})
+				stickerDetail(c, s, stickers, sel)
 			})
-		})
+		}) {
+			s.CloseModal()
+		}
 	case ModalComment:
 		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 520, Title: "评论"}, func() {
 			if eid != "" && s.commentEID != eid {
@@ -259,15 +248,162 @@ func modalHost(c *ui.Context, s *State) {
 			})
 		})
 	case ModalFollow:
-		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 460, Title: "关注列表"}, func() {
-			for i, user := range s.followers {
-				userRow(c, s, fmt.Sprintf("follow-%s-%d", user.UID, i), user, "")
+		title := "关注"
+		if s.FollowKind() == "follower" {
+			title = "粉丝"
+		}
+		if feedback.Modal(c, &open, feedback.ModalProps{Title: title, Width: 520, NoFooter: true}, func() {
+			users := s.Followers()
+			if len(users) == 0 {
+				emptyState(c, "这里还空着", "多分享你的播客，就会有人出现")
+				return
 			}
-		})
+			label(c, fmt.Sprintf("共 %d 人", len(users)), true)
+			layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
+				ui.Column(c).Gap(2).Children(func() {
+					for i, user := range users {
+						userRow(c, s, fmt.Sprintf("follow-%s-%d", user.UID, i), user, "")
+					}
+				})
+			}).Height(440)
+		}) {
+			s.CloseModal()
+		}
+	case ModalSubs:
+		if feedback.Modal(c, &open, feedback.ModalProps{Title: "订阅的节目", Width: 720, NoFooter: true}, func() {
+			pods := s.ProfileSubscriptions()
+			if len(pods) == 0 {
+				emptyState(c, "还没有订阅", "TA 可能刚来小宇宙")
+				return
+			}
+			label(c, fmt.Sprintf("共 %d 个节目", len(pods)), true)
+			layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 4, Gap: 16}).Children(func() {
+					for i, pod := range pods {
+						podcastTile(c, s, fmt.Sprintf("psub-%s-%d", pod.PID, i), pod)
+					}
+				})
+			}).Height(440)
+		}) {
+			s.CloseModal()
+		}
 	}
 	if !open && kind != ModalNone {
 		s.CloseModal()
 	}
+}
+
+// stickerTile is one collectible card inside the sticker-library modal. It
+// lifts under the pointer and pops when chosen.
+func stickerTile(c *ui.Context, s *State, i int, sticker api.Sticker, selected bool) {
+	tk := theme.TokensOf(c)
+	card := ui.ButtonBase(c.Key(fmt.Sprintf("sticker-%d", i))).Width(142).Padding(7).
+		Column().Gap(6).AlignItems(ui.Center).Radius(14).Cursor(ui.CursorPointer).
+		Transition(ui.ElementTransition{Duration: 180 * time.Millisecond, Colors: true, Shadows: true})
+	hover := card.AnimateTo("hover", boolFloat(card.Hovered()), ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
+	press := card.AnimateTo("press", boolFloat(card.Pressed()), ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut})
+	lift := 1 + 0.045*hover - 0.05*press
+	if selected {
+		lift += 0.03
+	}
+	card.Scale(lift, lift)
+	switch {
+	case selected:
+		card.Background(tk.Yellow.Alpha(0.16)).Border(1, tk.Yellow.Alpha(0.5))
+		tk.Elevate(card, theme.BoxShadowSecondary)
+	case card.Hovered():
+		card.Background(tk.FillSecondary)
+	}
+	card.Children(func() {
+		cover(c, "sticker-img", sticker.Image.PicURL, 108)
+		display.Text(c, sticker.Name, display.TextProps{Rows: 1, Strong: selected}).FontSize(13)
+		label(c, sticker.Issuer, true)
+	})
+	if card.Clicked() {
+		s.SelectSticker(i)
+	}
+}
+
+// stickerDetail shows the chosen sticker large, with its issue data. It fades
+// and slides in whenever the selection changes.
+func stickerDetail(c *ui.Context, s *State, stickers []api.Sticker, sel int) {
+	tk := theme.TokensOf(c)
+	pane := ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(20).Radius(20).Gap(9).
+		Background(tk.FillQuaternary).Border(1, tk.Border).AlignItems(ui.Center).Justify(ui.Center)
+	if sel < 0 || sel >= len(stickers) {
+		pane.Children(func() {
+			ui.Icon(c, lucide.Sparkles()).FontSize(34).TextColor(tk.Yellow)
+			display.Text(c, "点选一张贴纸", display.TextProps{Strong: true}).FontSize(15)
+			label(c, "查看发行方、收藏日期与限量编号", true)
+		})
+		return
+	}
+	st := stickers[sel]
+	pane.Key(fmt.Sprintf("sticker-detail-%d", sel)).Transition(pageFade)
+	pane.Children(func() {
+		ui.Box(c).Shrink(0).Padding(16).Radius(999).Background(tk.Yellow.Alpha(0.12)).
+			Border(1, tk.Yellow.Alpha(0.24)).Children(func() {
+			cover(c, "sticker-big", st.Image.PicURL, 168)
+		})
+		display.Text(c, st.Name, display.TextProps{Strong: true}).FontSize(18)
+		if st.Description != "" {
+			display.Text(c, st.Description, display.TextProps{Rows: 2, Type: display.TextSecondary}).
+				FontSize(12).LineHeight(1.5)
+		}
+		ui.Row(c).Gap(6).Wrap().Justify(ui.Center).Children(func() {
+			stickerMeta(c, "获得", stickerDate(st.OwnedAt))
+			if st.Issuer != "" {
+				stickerMeta(c, "发行", st.Issuer)
+			}
+			if st.Number != "" {
+				stickerMeta(c, "编号", "No."+st.Number)
+			}
+		})
+		ui.Row(c).Gap(10).Padding(6, 0, 0, 0).Children(func() {
+			nav := func(icon *ui.SVG, labelText string, delta int) {
+				b := ui.ButtonBase(c.Key("sticker-"+labelText)).Size(30, 30).Radius(15).
+					Center().Cursor(ui.CursorPointer).Background(tk.BgContainer).Border(1, tk.Border).
+					Transition(popTransition)
+				if b.Hovered() {
+					b.Background(tk.FillSecondary)
+				}
+				b.Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(tk.TextSecondary) })
+				if b.Clicked() {
+					next := (sel + delta + len(stickers)) % len(stickers)
+					s.SelectSticker(next)
+				}
+			}
+			nav(lucide.ChevronLeft(), "上一张", -1)
+			label(c, fmt.Sprintf("%d / %d", sel+1, len(stickers)), true)
+			nav(lucide.ChevronRight(), "下一张", 1)
+		})
+	})
+}
+
+func stickerMeta(c *ui.Context, key, value string) {
+	tk := theme.TokensOf(c)
+	ui.Row(c).Gap(4).Padding(4, 9).Radius(999).Background(tk.BgContainer).
+		Border(1, tk.Border).Children(func() {
+		display.Text(c, key, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+		display.Text(c, value, display.TextProps{Strong: true}).FontSize(11)
+	})
+}
+
+func stickerDate(iso string) string {
+	if iso == "" {
+		return "未知"
+	}
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04:05Z", iso)
+	}
+	if err != nil {
+		if len(iso) >= 10 {
+			return iso[:10]
+		}
+		return iso
+	}
+	return t.Format("2006年1月2日")
 }
 
 func stat(c *ui.Context, labelText, value string) {
