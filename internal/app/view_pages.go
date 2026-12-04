@@ -232,31 +232,33 @@ func searchPage(c *ui.Context, s *State) {
 		{Label: fmt.Sprintf("用户 %d", len(data.Users))},
 	}
 	nav.Tabs(c, &s.searchTab, nav.TabsProps{Items: items}, func(i int) {
-		switch i {
-		case 0:
-			if len(data.Podcasts) == 0 {
-				emptyState(c, "没有找到节目", "换个关键词试试")
-			}
-			layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 8}).Children(func() {
-				for i, pod := range data.Podcasts {
-					podcastCard(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod, 104)
+		ui.Column(c).Key(fmt.Sprintf("search-tab-%d", i)).FillWidth().Gap(10).Transition(pageFade).Children(func() {
+			switch i {
+			case 0:
+				if len(data.Podcasts) == 0 {
+					emptyState(c, "没有找到节目", "换个关键词试试")
 				}
-			})
-		case 1:
-			if len(data.Episodes) == 0 {
-				emptyState(c, "没有找到单集", "换个关键词试试")
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 8}).Children(func() {
+					for i, pod := range data.Podcasts {
+						podcastCard(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod, 104)
+					}
+				})
+			case 1:
+				if len(data.Episodes) == 0 {
+					emptyState(c, "没有找到单集", "换个关键词试试")
+				}
+				for i, ep := range data.Episodes {
+					episodeRow(c, s, fmt.Sprintf("se-%s-%d", ep.EID, i), ep, true, true)
+				}
+			case 2:
+				if len(data.Users) == 0 {
+					emptyState(c, "没有找到用户", "换个关键词试试")
+				}
+				for i, user := range data.Users {
+					userRow(c, s, fmt.Sprintf("su-%s-%d", user.UID, i), user, user.Relation)
+				}
 			}
-			for i, ep := range data.Episodes {
-				episodeRow(c, s, fmt.Sprintf("se-%s-%d", ep.EID, i), ep, true, true)
-			}
-		case 2:
-			if len(data.Users) == 0 {
-				emptyState(c, "没有找到用户", "换个关键词试试")
-			}
-			for i, user := range data.Users {
-				userRow(c, s, fmt.Sprintf("su-%s-%d", user.UID, i), user, user.Relation)
-			}
-		}
+		})
 	})
 	_ = tab
 }
@@ -282,23 +284,25 @@ func favoritesPage(c *ui.Context, s *State) {
 		{Label: fmt.Sprintf("单集 %d", len(eps))},
 		{Label: fmt.Sprintf("评论 %d", len(comments))},
 	}}, func(i int) {
-		if i == 0 {
-			if len(eps) == 0 {
-				emptyState(c, "没有收藏的单集", "在播放页点击爱心即可收藏")
+		ui.Column(c).Key(fmt.Sprintf("fav-tab-%d", i)).FillWidth().Gap(10).Transition(pageFade).Children(func() {
+			if i == 0 {
+				if len(eps) == 0 {
+					emptyState(c, "没有收藏的单集", "在播放页点击爱心即可收藏")
+					return
+				}
+				for i, ep := range eps {
+					episodeRow(c, s, fmt.Sprintf("fav-%s-%d", ep.EID, i), ep, true, false)
+				}
 				return
 			}
-			for i, ep := range eps {
-				episodeRow(c, s, fmt.Sprintf("fav-%s-%d", ep.EID, i), ep, true, false)
+			if len(comments) == 0 {
+				emptyState(c, "没有收藏的评论", "在评论区收藏喜欢的评论")
+				return
 			}
-			return
-		}
-		if len(comments) == 0 {
-			emptyState(c, "没有收藏的评论", "在评论区收藏喜欢的评论")
-			return
-		}
-		for i, cm := range comments {
-			commentCard(c, s, fmt.Sprintf("favc-%s-%d", cm.ID, i), cm)
-		}
+			for i, cm := range comments {
+				commentCard(c, s, fmt.Sprintf("favc-%s-%d", cm.ID, i), cm)
+			}
+		})
 	})
 	_ = tab
 }
