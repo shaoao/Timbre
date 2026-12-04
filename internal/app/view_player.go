@@ -396,6 +396,12 @@ func playerLeft(c *ui.Context, s *State, item player.Item, accent, title, muted,
 	ui.Column(c).Width(384).Shrink(0).MinHeight(0).Gap(14).AlignItems(ui.Start).Children(func() {
 		ui.Box(c).Shrink(0).Radius(18).Shadow(0, 26, 64, -8, ui.RGBA(0, 0, 0, 0.5)).Children(func() {
 			cover(c, "big-cover", item.Cover, 286)
+			// Two round shortcuts sit on the artwork itself, as requested:
+			// comments and the episode intro both switch the right panel.
+			ui.Row(c).Absolute().Bottom(12).Right(12).Gap(6).Children(func() {
+				coverAction(c, s, "cover-comments", lucide.MessageCircle(), "评论", 1, accent)
+				coverAction(c, s, "cover-notes", lucide.AlignLeft(), "简介", 2, accent)
+			})
 		})
 
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
@@ -591,6 +597,21 @@ func activeFont(active bool) float32 {
 		return 17
 	}
 	return 14
+}
+
+// coverAction is a translucent shortcut drawn over the artwork.
+func coverAction(c *ui.Context, s *State, key any, icon *ui.SVG, name string, tab int, accent ui.Color) {
+	b := ui.ButtonBase(c.Key(key)).Size(32, 32).Radius(16).Center().Cursor(ui.CursorPointer).
+		Label(name).Background(ui.RGBA(0, 0, 0, 0.42)).Transition(popTransition)
+	if b.Hovered() {
+		b.Background(accent.Alpha(0.92))
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).FontSize(15).TextColor(ui.Hex("#FFFFFF"))
+	})
+	if b.Clicked() {
+		s.SetPlayerTab(tab)
+	}
 }
 
 func playerComments(c *ui.Context, s *State, ep api.Episode, accent ui.Color) {
