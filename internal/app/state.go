@@ -1873,7 +1873,7 @@ func (s *State) pollWebLogin() {
 			return
 		}
 		access, refresh := readWebTokens(sess)
-		if access == "" {
+		if access == "" || refresh == "" {
 			continue
 		}
 		s.finishWebLogin(access, refresh)

@@ -54,7 +54,11 @@ func Token() string { return viper.GetString(accessTokenKey) }
 
 func SetTokens(access, refresh string) error {
 	viper.Set(accessTokenKey, access)
-	viper.Set(refreshTokenKey, refresh)
+	// A legacy endpoint may rotate only the access token; never erase a good
+	// refresh token in that case, or the session cannot survive the next day.
+	if refresh != "" || viper.GetString(refreshTokenKey) == "" {
+		viper.Set(refreshTokenKey, refresh)
+	}
 	return viper.WriteConfig()
 }
 
