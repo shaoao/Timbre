@@ -1951,10 +1951,10 @@ func (s *State) SetWebLoginFactory(sess *mygo.Session, make func(*mygo.Session) 
 	s.mu.Unlock()
 }
 
-// WebLoginURL is the official sign-in route served inside the fallback web
-// view. The site's root is a placeholder ("This is Template App"); the actual
-// SMS/QR form lives at /login.
-const WebLoginURL = "https://accounts.xiaoyuzhoufm.com/login?redirectURL=https%3A%2F%2Fwww.xiaoyuzhoufm.com%2F"
+// WebLoginURL is the official sign-in form served inside the fallback web
+// view. The site's root is a placeholder ("This is Template App") and
+// /login is only a layout; the form itself is the index route /login/.
+const WebLoginURL = "https://accounts.xiaoyuzhoufm.com/login/?redirectURL=https%3A%2F%2Fwww.xiaoyuzhoufm.com%2F"
 
 // webLoginPageOK reports whether the embedded browser is on a real Xiaoyuzhou
 // page rather than the account site's placeholder root.
@@ -2119,7 +2119,10 @@ func (s *State) pollWebLogin() {
 }
 
 func readWebTokens(sess *mygo.Session) (access, refresh string) {
-	list, err := sess.Cookies.List(mygo.CookieFilter{Domain: "xiaoyuzhoufm.com"})
+	// Read every cookie in the login session: the account site may set
+	// host-only cookies on accounts.xiaoyuzhoufm.com rather than the parent
+	// domain, and either is fine here.
+	list, err := sess.Cookies.List(mygo.CookieFilter{})
 	if err != nil {
 		return "", ""
 	}
