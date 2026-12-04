@@ -18,7 +18,6 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/motion"
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -328,13 +327,17 @@ func expandedPlayer(c *ui.Context, s *State) {
 	ep := s.CurrentEpisode()
 	accent := episodeAccent(ep, podcastTint(ep, tk.Yellow9))
 
-	bg := tk.BgLayout
-	title := tk.Text
-	muted := tk.TextSecondary
-	line := tk.Border
+	// A deep tint of the cover's own colour, never white: the room stays dark
+	// but clearly belongs to the artwork on screen.
+	base := ui.Hex("#0B0C10")
+	bg := accent.MixOklab(base, 0.84)
+	title := ui.Hex("#F6F4EF")
+	muted := ui.Hex("#A6A39B")
+	line := ui.Hex("#FFFFFF").Alpha(0.10)
 
-	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(60).
-		Background(bg).Transition(playerFade).Children(func() {
+	panel := ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(60).
+		TextColor(title).Background(bg).Transition(playerFade)
+	panel.Children(func() {
 		ui.Column(c).Fill().Padding(8, 30, 22, 30).Children(func() {
 			playerTopBar(c, s, accent, title, muted)
 
@@ -350,19 +353,26 @@ func playerTopBar(c *ui.Context, s *State, accent, title, muted ui.Color) {
 	ui.Row(c).Height(42).Shrink(0).Padding(0, 0, 0, 70).AlignItems(ui.Center).
 		DragWindow().Children(func() {
 		ui.Row(c).Grow(1).Basis(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "正在播放", display.TextProps{}).FontSize(12).TextColor(muted)
 			if live := s.LiveCount(); live != "" {
-				livePill(c, live+" 人在听", accent, title)
+				liveNow(c, live+" 人正在听", accent, title)
 			}
 		})
-		// The drag pill gives the whole window a handle; a double click still
-		// maximizes it, as on a title bar.
-		ui.Box(c).Width(64).Height(6).Radius(3).Background(title.Alpha(0.28)).DragWindow()
 		ui.Row(c).Grow(1).Basis(0).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 			speedMenuWith(c, s, accent, overlay.Bottom)
 			barIcon(c, "p-list", lucide.ListMusic(), "播放列表", 16, title, s.TogglePlaylist)
 			barIcon(c, "p-close", lucide.ChevronDown(), "收起", 20, title, func() { s.SetPlayerExpanded(false) })
 		})
+	})
+}
+
+// liveNow is the "N 人正在听" badge: a small green lamp beside the count, so
+// the room feels occupied without any loud colour.
+func liveNow(c *ui.Context, text string, tint, fg ui.Color) {
+	ui.Row(c).Height(26).PaddingX(10).Radius(13).Gap(7).AlignItems(ui.Center).
+		Background(tint.Alpha(0.18)).Children(func() {
+		ui.Box(c).Size(7, 7).Radius(3.5).Background(ui.Hex("#3DDC84")).
+			Shadow(0, 0, 8, 1, ui.Hex("#3DDC84").Alpha(0.65))
+		display.Text(c, text, display.TextProps{}).FontSize(11).TextColor(fg)
 	})
 }
 
@@ -503,9 +513,6 @@ func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, 
 				}
 			}
 			ui.Box(c).Grow(1)
-			if live := s.LiveCount(); live != "" {
-				livePill(c, live+" 人在听", accent, title)
-			}
 			if tab == 1 {
 				s.mu.RLock()
 				stale := s.commentEID != ep.EID
@@ -647,23 +654,22 @@ func playerComments(c *ui.Context, s *State, ep api.Episode, accent ui.Color) {
 		for i, cm := range comments {
 			commentCard(c, s, fmt.Sprintf("cm-%s-%d", cm.ID, i), cm)
 		}
-		ui.Row(c).FillWidth().Justify(ui.Center).Padding(12, 0).Children(func() {
-			switch {
-			case more:
-				b := action.Button(c, "查看全部评论", action.ButtonProps{Variant: action.Text, Size: theme.Small})
-				if total > len(comments) {
-					b = action.Button(c, fmt.Sprintf("查看全部评论（%s / %d）", formatCount(len(comments)), total), action.ButtonProps{Variant: action.Text, Size: theme.Small})
-				}
-				if b.Clicked() {
-					s.LoadMoreComments()
-				}
-				if loading {
-					feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
-				}
-			default:
+		// Loading is automatic: a one-pixel sentinel at the end pulls the next
+		// page in as soon as it is near the viewport, with no button to press.
+		end := ui.Box(c).FillWidth().Height(1)
+		if more && !loading && end.Bounds().Y > 0 && end.Bounds().Y < s.viewBottom+260 {
+			s.LoadMoreComments()
+		}
+		if loading && len(comments) > 0 {
+			ui.Row(c).FillWidth().Justify(ui.Center).Padding(10, 0).Children(func() {
+				feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+			})
+		} else if !more {
+			ui.Row(c).FillWidth().Justify(ui.Center).Padding(10, 0).Children(func() {
 				label(c, "— 已经到底了 —", true)
-			}
-		})
+			})
+		}
+		_ = total
 	}).Grow(1).Basis(0).MinHeight(0)
 }
 
@@ -673,8 +679,73 @@ func playerShownotes(c *ui.Context, s *State, ep api.Episode) {
 		return
 	}
 	layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
-		markdown.Markdown(c, s.Shownotes(ep), markdown.MarkdownProps{})
+		shownotesRich(c, s, s.Shownotes(ep), episodeAccent(ep, theme.TokensOf(c).Yellow9))
 	}).Grow(1).Basis(0).MinHeight(0)
+}
+
+var timestampLeadRE = regexp.MustCompile(`^\s*(?:(\d{1,2})[、.．)）]\s*)?(?:(\d{1,2}):(\d{1,2}):(\d{2})|(\d{1,2}):(\d{2}))\s*(.*)$`)
+
+// shownotesRich renders the shownotes with each chapter timestamp as a
+// clickable, highlighted chip, the way Xiaoyuzhou lets you jump around.
+func shownotesRich(c *ui.Context, s *State, text string, accent ui.Color) {
+	tk := theme.TokensOf(c)
+	lines := strings.Split(text, "\n")
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 2, 8, 2).Children(func() {
+		for i, raw := range lines {
+			line := strings.TrimRight(raw, " \t")
+			if strings.TrimSpace(line) == "" {
+				ui.Row(c).Height(4)
+				continue
+			}
+			m := timestampLeadRE.FindStringSubmatch(line)
+			if m == nil {
+				plain := strings.TrimSpace(line)
+				strong := len([]rune(plain)) < 24 && !strings.ContainsAny(plain, "，。！？,.!?：:")
+				display.Text(c, plain, display.TextProps{Rows: 12, Strong: strong}).
+					FontSize(cond(strong, 14, 13)).LineHeight(1.7).TextColor(tk.Text)
+				continue
+			}
+			number, clock, rest := m[1], "", m[7]
+			var secs float64
+			if m[2] != "" {
+				clock = fmt.Sprintf("%s:%s:%s", m[2], m[3], m[4])
+				h, _ := strconv.Atoi(m[2])
+				mi, _ := strconv.Atoi(m[3])
+				se, _ := strconv.Atoi(m[4])
+				secs = float64(h*3600 + mi*60 + se)
+			} else {
+				clock = fmt.Sprintf("%s:%s", m[5], m[6])
+				mi, _ := strconv.Atoi(m[5])
+				se, _ := strconv.Atoi(m[6])
+				secs = float64(mi*60 + se)
+			}
+			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Start).Wrap().Children(func() {
+				if number != "" {
+					display.Text(c, number+"、", display.TextProps{}).FontSize(13).TextColor(tk.TextTertiary)
+				}
+				chip := ui.ButtonBase(c.Key(fmt.Sprintf("ts-%d", i))).Height(22).PaddingX(8).Radius(6).
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Transition(popTransition).
+					Background(accent.Alpha(0.16)).Label("跳转到 " + clock)
+				chip.Children(func() {
+					display.Text(c, clock, display.TextProps{Strong: true}).FontSize(12).TextColor(accent)
+				})
+				if chip.Clicked() {
+					s.player.Seek(secs + 0.05)
+				}
+				if rest != "" {
+					display.Text(c, rest, display.TextProps{Rows: 8}).FontSize(13).
+						LineHeight(1.7).TextColor(tk.Text).Grow(1).Basis(0)
+				}
+			})
+		}
+	})
+}
+
+func cond(b bool, yes, no float32) float32 {
+	if b {
+		return yes
+	}
+	return no
 }
 
 // playCircle is the big accent transport button.
@@ -692,13 +763,6 @@ func playCircle(c *ui.Context, s *State, accent ui.Color) {
 	if b.Clicked() {
 		s.player.Toggle()
 	}
-}
-
-func livePill(c *ui.Context, text string, tint, fg ui.Color) {
-	ui.Row(c).Height(24).PaddingX(10).Radius(12).AlignItems(ui.Center).
-		Background(tint.Alpha(0.26)).Children(func() {
-		display.Text(c, text, display.TextProps{}).FontSize(11).TextColor(fg)
-	})
 }
 
 // podcastTint is the ambient colour of the episode: its podcast's own colour

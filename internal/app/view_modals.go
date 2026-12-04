@@ -37,28 +37,55 @@ func modalHost(c *ui.Context, s *State) {
 	case ModalEpisode:
 		var ep api.Episode
 		_ = json.Unmarshal(data, &ep)
-		if feedback.Modal(c, &open, feedback.ModalProps{Title: ep.Title, Width: 640, NoFooter: true}, func() {
-			ui.Row(c).Gap(16).Children(func() {
-				cover(c, "detail-cover", episodeCoverURL(ep), 120)
-				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(8).Children(func() {
-					label(c, ep.Podcast.Title, true)
-					label(c, formatDuration(float64(ep.Duration)), true)
-					ui.Row(c).Gap(8).Children(func() {
-						if action.Button(c, "播放", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
-							s.PlayEpisode(ep, true, 0)
-							s.CloseModal()
-						}
-						if action.Button(c, "加入列表", action.ButtonProps{Size: theme.Small}).Clicked() {
-							s.AddToPlaylist(ep)
-						}
+		if feedback.Modal(c, &open, feedback.ModalProps{Title: ep.Title, Width: 900, NoFooter: true}, func() {
+			tk := theme.TokensOf(c)
+			ui.Column(c).Gap(18).Children(func() {
+				ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Shrink(0).Radius(14).Shadow(0, 18, 44, -10, ui.RGBA(0, 0, 0, 0.4)).Children(func() {
+						cover(c, "detail-cover", episodeCoverURL(ep), 168)
+					})
+					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(9).Children(func() {
+						display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(13)
+						ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+							label(c, formatDuration(float64(ep.Duration)), true)
+							if ep.PlayCount > 0 {
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, lucide.Play()).FontSize(12).TextColor(tk.TextTertiary)
+									label(c, formatFullCount(ep.PlayCount), true)
+								})
+							}
+							if ep.CommentCount > 0 {
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, lucide.MessageCircle()).FontSize(12).TextColor(tk.TextTertiary)
+									label(c, formatFullCount(ep.CommentCount), true)
+								})
+							}
+						})
+						ui.Row(c).Gap(8).Padding(6, 0, 0, 0).Children(func() {
+							if action.Button(c, "播放", action.ButtonProps{Variant: action.Primary}).Clicked() {
+								s.PlayEpisode(ep, true, 0)
+								s.CloseModal()
+							}
+							if action.Button(c, "加入列表", action.ButtonProps{}).Clicked() {
+								s.AddToPlaylist(ep)
+							}
+							fav := "收藏"
+							if ep.IsFavorited {
+								fav = "已收藏"
+							}
+							if action.Button(c, fav, action.ButtonProps{}).Clicked() {
+								s.ToggleFavorite(ep)
+							}
+						})
 					})
 				})
+				if len(ep.Shownotes) > 0 {
+					ui.Row(c).FillWidth().Height(1).Background(tk.Border)
+					layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
+						shownotesRich(c, s, s.Shownotes(ep), episodeAccent(ep, tk.Yellow9))
+					}).Height(360)
+				}
 			})
-			if len(ep.Shownotes) > 0 {
-				layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
-					markdown.Markdown(c, s.Shownotes(ep), markdown.MarkdownProps{})
-				}).Height(260)
-			}
 		}) {
 			s.CloseModal()
 		}
@@ -123,21 +150,16 @@ func modalHost(c *ui.Context, s *State) {
 				s.LoadComments(eid)
 			}
 			layout.ScrollArea(c, layout.ScrollAreaProps{}, func() {
-				comments, total, more, loading := s.CommentsPage()
+				comments, _, more, loading := s.CommentsPage()
 				for i, cm := range comments {
 					commentCard(c, s, fmt.Sprintf("mc-%s-%d", cm.ID, i), cm)
 				}
-				if more {
-					b := action.Button(c, "查看全部评论", action.ButtonProps{Variant: action.Text, Size: theme.Small})
-					if total > len(comments) {
-						b = action.Button(c, fmt.Sprintf("查看全部评论（%s / %d）", formatCount(len(comments)), total), action.ButtonProps{Variant: action.Text, Size: theme.Small})
-					}
-					if b.Clicked() {
-						s.LoadMoreComments()
-					}
-					if loading {
-						feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
-					}
+				end := ui.Box(c).FillWidth().Height(1)
+				if more && !loading && end.Bounds().Y > 0 && end.Bounds().Y < s.viewBottom+260 {
+					s.LoadMoreComments()
+				}
+				if loading && len(comments) > 0 {
+					feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
 				}
 			})
 		})
@@ -314,7 +336,7 @@ func podcastContent(c *ui.Context, s *State, pod api.Podcast, eps []api.Episode)
 			cover(c, "modal-podcast", pod.Image.PicURL, 112)
 			ui.Column(c).Grow(1).Gap(6).Children(func() {
 				display.Text(c, pod.Title, display.TextProps{Strong: true}).FontSize(20)
-				label(c, fmt.Sprintf("%d 期 · %s 订阅", pod.EpisodeCount, formatCount(pod.SubscriptionCount)), true)
+				label(c, fmt.Sprintf("%d 期 · %s 订阅", pod.EpisodeCount, formatFullCount(pod.SubscriptionCount)), true)
 				subText := "订阅"
 				if strings.Contains(pod.SubscriptionStatus, "SUBSCRIBED") {
 					subText = "已订阅"

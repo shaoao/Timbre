@@ -121,6 +121,12 @@ type State struct {
 	// contentScroll keeps the page position and lets the wheel own the
 	// viewport instead of the content stretching it.
 	contentScroll ui.ScrollState
+	// viewTop, viewBottom and viewW describe the visible page area, in window
+	// coordinates, so long pages can skip the sections that are off screen.
+	viewTop    float32
+	viewBottom float32
+	viewW      float32
+	lazyW      float32
 
 	subscriptions []api.Podcast
 	favEpisodes   []api.Episode
@@ -2393,6 +2399,14 @@ func (s *State) Modal() (ModalKind, string, string, string, json.RawMessage) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.modal, s.modalUID, s.modalPID, s.modalEID, s.modalData
+}
+
+// OverlayOpen reports whether a blocking overlay is up, so the page behind it
+// can be blurred and dimmed as a whole.
+func (s *State) OverlayOpen() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.modal != ModalNone || s.playlistOpen || s.webLogin
 }
 func (s *State) Confirm() (string, string, func()) {
 	s.mu.RLock()

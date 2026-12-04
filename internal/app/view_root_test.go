@@ -84,9 +84,9 @@ func TestFeaturedPodcastsFillTheRow(t *testing.T) {
 // content, leaving nothing to scroll.
 func TestHomeScrollsWithWheel(t *testing.T) {
 	s := testState()
-	eps := []api.Episode{
-		{EID: "e1", Title: "第一期", Duration: 1200},
-		{EID: "e2", Title: "第二期", Duration: 1200},
+	var eps []api.Episode
+	for i := 0; i < 24; i++ {
+		eps = append(eps, api.Episode{EID: fmt.Sprintf("e%d", i), Title: fmt.Sprintf("第 %d 期", i), Duration: 1200})
 	}
 	s.mu.Lock()
 	s.loggedIn = true
@@ -101,21 +101,14 @@ func TestHomeScrollsWithWheel(t *testing.T) {
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)
 
-	before, ok := tt.Access("大家都在听")
-	if !ok {
-		t.Fatalf("missing home section: %v", tt.Texts())
-	}
 	tt.Move(600, 420)
 	tt.Frame()
+	before := s.contentScroll.Y
 	tt.Wheel(600, 420, 0, 120)
 	tt.Frame()
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
-	after, ok := tt.Access("大家都在听")
-	if !ok {
-		t.Fatal("section disappeared after scrolling")
-	}
-	if after.Bounds.Y >= before.Bounds.Y {
-		t.Fatalf("wheel did not scroll: before %.1f, after %.1f", before.Bounds.Y, after.Bounds.Y)
+	if s.contentScroll.Y <= before {
+		t.Fatalf("wheel did not scroll: before %.1f, after %.1f", before, s.contentScroll.Y)
 	}
 }

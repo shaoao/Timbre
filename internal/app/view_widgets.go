@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,41 +103,32 @@ func formatCount(n int) string {
 	}
 }
 
+// formatFullCount keeps every digit, with thousands separators, for values
+// where the exact number matters (subscriber counts).
+func formatFullCount(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	s := strconv.Itoa(n)
+	var b strings.Builder
+	lead := len(s) % 3
+	if lead > 0 {
+		b.WriteString(s[:lead])
+	}
+	for i := lead; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
+
 func shortDate(iso string) string {
 	if len(iso) >= 10 {
 		return iso[:10]
 	}
 	return iso
-}
-
-// relativeDate renders a publish date the way the app does ("3天前").
-func relativeDate(iso string) string {
-	if iso == "" {
-		return ""
-	}
-	t, err := time.Parse(time.RFC3339, iso)
-	if err != nil {
-		t, err = time.Parse("2006-01-02T15:04:05Z", iso)
-	}
-	if err != nil {
-		if len(iso) >= 10 {
-			return iso[:10]
-		}
-		return iso
-	}
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "刚刚"
-	case d < time.Hour:
-		return fmt.Sprintf("%d分钟前", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d小时前", int(d.Hours()))
-	case d < 30*24*time.Hour:
-		return fmt.Sprintf("%d天前", int(d.Hours()/24))
-	default:
-		return t.Format("2006-01-02")
-	}
 }
 
 func episodeCoverURL(ep api.Episode) string {
@@ -146,52 +138,30 @@ func episodeCoverURL(ep api.Episode) string {
 	return ep.Podcast.Image.PicURL
 }
 
-func episodeMeta(ep api.Episode) string {
-	meta := make([]string, 0, 3)
-	if ep.Duration > 0 {
-		meta = append(meta, formatDuration(float64(ep.Duration)))
-	}
-	if ep.CommentCount > 0 {
-		meta = append(meta, formatCount(ep.CommentCount)+" 评论")
-	}
-	if ep.PayType == "PAY_EPISODE" {
-		meta = append(meta, "付费")
-	}
-	return strings.Join(meta, " · ")
-}
-
 // episodeRow is the full-width row used by vertical lists.
 func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bool, compact bool) {
 	coverSize := float32(64)
-	height := float32(84)
+	height := float32(92)
+	titleRows := 2
 	if compact {
 		coverSize = 52
 		height = 72
+		titleRows = 1
 	}
 	row := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Height(height).Padding(8, 10)
 	row.Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			cover(c, "cover", episodeCoverURL(ep), coverSize)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
-				display.Text(c, ep.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(14)
+				display.Text(c, ep.Title, display.TextProps{Rows: titleRows, Strong: true}).FontSize(14).LineHeight(1.35)
 				if showPodcast && ep.Podcast.Title != "" {
 					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
 				}
 				tk := theme.TokensOf(c)
-				meta := episodeMeta(ep)
-				if date := relativeDate(ep.PubDate); date != "" {
-					if meta != "" {
-						meta += " · "
-					}
-					meta += date
-				}
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
-					if meta != "" {
-						label(c, meta, true)
-					}
 					if ep.PlayCount > 0 {
 						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, lucide.Headphones()).FontSize(11).TextColor(tk.TextTertiary)
+							ui.Icon(c, lucide.Play()).FontSize(10).TextColor(tk.TextTertiary)
 							display.Text(c, formatCount(ep.PlayCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
 						})
 					}
@@ -201,6 +171,8 @@ func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bo
 							display.Text(c, formatCount(ep.CommentCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
 						})
 					}
+					display.Text(c, formatDuration(float64(ep.Duration)), display.TextProps{}).
+						FontSize(11).TextColor(tk.TextTertiary)
 				})
 			})
 			ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
@@ -232,25 +204,23 @@ func podcastTile(c *ui.Context, s *State, key any, pod api.Podcast) {
 			Shadow(0, 10+16*hover, 30, -8, ui.RGBA(0, 0, 0, 0.28+0.14*hover))
 		box.Children(func() {
 			netimage.Image(c, pod.Image.PicURL, netimage.Options{MaxSide: 600}).Fill().Fit(ui.Cover)
-			if strings.Contains(pod.SubscriptionStatus, "SUBSCRIBED") {
+			if pod.SubscriptionCount > 0 {
+				subscribed := strings.Contains(pod.SubscriptionStatus, "SUBSCRIBED")
+				text := formatFullCount(pod.SubscriptionCount) + " 订阅"
+				bg := ui.RGBA(0, 0, 0, 0.5+0.2*hover)
+				if subscribed {
+					text = formatFullCount(pod.SubscriptionCount) + " 已订阅"
+					bg = tk.Success.Alpha(0.9)
+				}
 				ui.Row(c).Absolute().Bottom(8).Right(8).Height(22).PaddingX(9).Radius(11).
-					AlignItems(ui.Center).Background(tk.Success.Alpha(0.92)).Children(func() {
-					display.Text(c, "已订阅", display.TextProps{Strong: true}).
-						FontSize(10).TextColor(ui.Hex("#FFFFFF"))
-				})
-			} else if pod.SubscriptionCount > 0 {
-				ui.Row(c).Absolute().Bottom(8).Right(8).Height(22).PaddingX(8).Radius(11).
-					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.5+0.2*hover)).Children(func() {
-					display.Text(c, formatCount(pod.SubscriptionCount)+" 订阅", display.TextProps{}).
+					AlignItems(ui.Center).Background(bg).Children(func() {
+					display.Text(c, text, display.TextProps{Strong: true}).
 						FontSize(10).TextColor(ui.Hex("#FFFFFF"))
 				})
 			}
 		})
 		display.Text(c, pod.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(13).
 			TextColor(accentOrMuted(card.Hovered(), tk.Text, tk.TextSecondary))
-		if pod.SubscriptionCount > 0 {
-			label(c, formatCount(pod.SubscriptionCount)+" 人订阅", true)
-		}
 	})
 	if card.Clicked() {
 		s.Navigate(RoutePodcast, pod.PID, "")
@@ -267,17 +237,20 @@ func episodeTile(c *ui.Context, s *State, key any, ep api.Episode, showPodcast b
 		ui.Row(c).Gap(11).AlignItems(ui.Start).Children(func() {
 			cover(c, "cover", episodeCoverURL(ep), 58)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(13).LineHeight(1.3)
+				// Exactly two lines tall: a one-line title leaves the same gap,
+				// so neighbouring cards keep their metrics aligned.
+				display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).
+					FontSize(13).LineHeight(1.35).Height(36)
 				if showPodcast && ep.Podcast.Title != "" {
-					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(11)
+					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).
+						FontSize(11).TextColor(tk.TextTertiary)
+				} else {
+					ui.Row(c).Height(14)
 				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					if meta := episodeMeta(ep); meta != "" {
-						display.Text(c, meta, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
-					}
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
 					if ep.PlayCount > 0 {
 						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, lucide.Headphones()).FontSize(11).TextColor(tk.TextTertiary)
+							ui.Icon(c, lucide.Play()).FontSize(10).TextColor(tk.TextTertiary)
 							display.Text(c, formatCount(ep.PlayCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
 						})
 					}
@@ -287,12 +260,70 @@ func episodeTile(c *ui.Context, s *State, key any, ep api.Episode, showPodcast b
 							display.Text(c, formatCount(ep.CommentCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
 						})
 					}
+					display.Text(c, formatDuration(float64(ep.Duration)), display.TextProps{}).
+						FontSize(11).TextColor(tk.TextTertiary)
 				})
 			})
 		})
 	})
 	if card.Clicked() {
 		s.OpenEpisode(ep.EID)
+	}
+}
+
+// lazyRows renders a long vertical list in batches, pulling the next batch in
+// when the end of the current one nears the viewport. Long episode lists cost
+// a fraction of what building every row each frame did.
+func lazyRows(c *ui.Context, s *State, key string, total, per int, render func(i int)) {
+	if total <= per {
+		for i := 0; i < total; i++ {
+			render(i)
+		}
+		return
+	}
+	st := ui.Local(ui.Box(c).Key(key).Size(0, 0), "shown", func() int {
+		return per
+	})
+	n := min(*st, total)
+	for i := 0; i < n; i++ {
+		render(i)
+	}
+	end := ui.Row(c).Key(key + "-end").Height(1)
+	if n < total && end.Bounds().Y > 0 && end.Bounds().Y < s.viewBottom+500 {
+		*st = min(n+per, total)
+		s.invalidate()
+	}
+}
+
+// lazyTileGrid is the grid counterpart of lazyRows. It renders wide grids in
+// batches of 60, which divides evenly into 1–6 columns so rows never break
+// mid-list.
+func lazyTileGrid(c *ui.Context, s *State, key string, total int, props layout.GridProps, render func(i int)) {
+	const per = 60
+	if total <= per {
+		layout.Grid(c, props).Children(func() {
+			for i := 0; i < total; i++ {
+				render(i)
+			}
+		})
+		return
+	}
+	st := ui.Local(ui.Box(c).Key(key).Size(0, 0), "shown", func() int { return per })
+	n := min(*st, total)
+	ui.Column(c).FillWidth().Gap(props.Gap).Children(func() {
+		for start := 0; start < n; start += per {
+			end := min(start+per, n)
+			layout.Grid(c, props).Children(func() {
+				for i := start; i < end; i++ {
+					render(i)
+				}
+			})
+		}
+	})
+	end := ui.Row(c).Key(key + "-end").Height(1)
+	if n < total && end.Bounds().Y > 0 && end.Bounds().Y < s.viewBottom+600 {
+		*st = min(n+per, total)
+		s.invalidate()
 	}
 }
 

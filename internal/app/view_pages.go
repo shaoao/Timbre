@@ -44,70 +44,103 @@ func homePage(c *ui.Context, s *State) {
 	}
 
 	// Every shelf is a fill grid: the columns share the page width, so no
-	// section ever leaves an empty strip on the right.
+	// section ever leaves an empty strip on the right. Each shelf also only
+	// builds while it is near the viewport, keeping long pages light.
 	if len(home.EditorPicks) > 0 {
-		sectionHeader(c, "编辑精选", "", nil)
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
-			for i, ep := range home.EditorPicks {
-				episodeTile(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, true)
-			}
+		lazySection(c, s, "home-editor", func() {
+			sectionHeader(c, "编辑精选", "", nil)
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+				for i, ep := range home.EditorPicks {
+					episodeTile(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, true)
+				}
+			})
 		})
 	}
 
 	if len(home.Recommended) > 0 {
-		sectionHeader(c, "精选节目", "", nil)
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
-			for i, pod := range home.Recommended {
-				podcastTile(c, s, fmt.Sprintf("rec-%s-%d", pod.PID, i), pod)
-			}
+		lazySection(c, s, "home-recommended", func() {
+			sectionHeader(c, "精选节目", "", nil)
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
+				for i, pod := range home.Recommended {
+					podcastTile(c, s, fmt.Sprintf("rec-%s-%d", pod.PID, i), pod)
+				}
+			})
 		})
 	}
 
 	if len(subs) > 0 {
-		sectionHeader(c, "订阅更新", "查看全部", func() { s.Navigate(RouteSubscription, "", "") })
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
-			for i, pod := range subs {
-				podcastTile(c, s, fmt.Sprintf("upd-%s-%d", pod.PID, i), pod)
-			}
+		lazySection(c, s, "home-updates", func() {
+			sectionHeader(c, "订阅更新", "查看全部", func() { s.Navigate(RouteSubscription, "", "") })
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
+				for i, pod := range subs {
+					podcastTile(c, s, fmt.Sprintf("upd-%s-%d", pod.PID, i), pod)
+				}
+			})
 		})
 	}
 
 	if played := s.Played(); len(played) > 0 {
-		sectionHeader(c, "继续收听", "全部", func() { s.Navigate(RouteProfile, "", s.CurrentUser().UID) })
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
-			for i, ep := range played {
-				episodeTile(c, s, fmt.Sprintf("cont-%s-%d", ep.EID, i), ep, true)
-			}
+		lazySection(c, s, "home-continue", func() {
+			sectionHeader(c, "继续收听", "全部", func() { s.Navigate(RouteProfile, "", s.CurrentUser().UID) })
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+				for i, ep := range played {
+					episodeTile(c, s, fmt.Sprintf("cont-%s-%d", ep.EID, i), ep, true)
+				}
+			})
 		})
 	}
 
 	if len(home.Popular) > 0 {
-		sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
-			for i, ep := range home.Popular {
-				episodeTile(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, true)
-			}
+		lazySection(c, s, "home-popular", func() {
+			sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+				for i, ep := range home.Popular {
+					episodeTile(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, true)
+				}
+			})
 		})
 	}
 
 	if len(home.Likes) > 0 {
-		sectionHeader(c, "TA 们的喜欢", "", nil)
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 320, MaxColumns: 2, Gap: 12}).Children(func() {
-			for i, pick := range home.Likes {
-				ep := pick.Episode
-				episodeTile(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, true)
-			}
+		lazySection(c, s, "home-likes", func() {
+			sectionHeader(c, "TA 们的喜欢", "", nil)
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 320, MaxColumns: 2, Gap: 12}).Children(func() {
+				for i, pick := range home.Likes {
+					ep := pick.Episode
+					episodeTile(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, true)
+				}
+			})
 		})
 	}
 
 	if len(home.NewPodcasts) > 0 {
-		sectionHeader(c, "TA 们开始创作新播客", "", nil)
-		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
-			for i, ep := range home.NewPodcasts {
-				episodeTile(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, true)
-			}
+		lazySection(c, s, "home-new", func() {
+			sectionHeader(c, "TA 们开始创作新播客", "", nil)
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+				for i, ep := range home.NewPodcasts {
+					episodeTile(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, true)
+				}
+			})
 		})
 	}
+}
+
+// lazySection builds its content only while it is near the viewport, and
+// otherwise reserves the height it last measured. This is what keeps a long
+// home feed smooth while scrolling.
+func lazySection(c *ui.Context, s *State, key string, build func()) {
+	sec := ui.Column(c).Key(key).FillWidth()
+	b := sec.Bounds()
+	resized := s.viewW != s.lazyW
+	if !resized && b.H > 0 && s.viewBottom > 0 &&
+		(b.Y+b.H < s.viewTop-320 || b.Y > s.viewBottom+480) {
+		sec.Height(b.H)
+		return
+	}
+	if resized {
+		s.lazyW = s.viewW
+	}
+	sec.Children(build)
 }
 
 // greetingHero is the soft identity banner at the top of the discover page.
@@ -185,11 +218,11 @@ func searchPage(c *ui.Context, s *State) {
 				if len(data.Podcasts) == 0 {
 					emptyState(c, "没有找到节目", "换个关键词试试")
 				}
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
-					for i, pod := range data.Podcasts {
+				lazyTileGrid(c, s, "search-podcasts", len(data.Podcasts),
+					layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}, func(i int) {
+						pod := data.Podcasts[i]
 						podcastTile(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod)
-					}
-				})
+					})
 			case 1:
 				if len(data.Episodes) == 0 {
 					emptyState(c, "没有找到单集", "换个关键词试试")
@@ -219,11 +252,11 @@ func subscriptionPage(c *ui.Context, s *State) {
 	}
 	// Larger square covers than before, sharing the width so the page is a
 	// tidy wall of artwork instead of a sparse row with wasted space.
-	layout.Grid(c, layout.GridProps{MaxItemWidth: 200, MaxColumns: 6, Gap: 20}).Children(func() {
-		for i, pod := range podcasts {
+	lazyTileGrid(c, s, "subs-grid", len(podcasts),
+		layout.GridProps{MaxItemWidth: 200, MaxColumns: 6, Gap: 20}, func(i int) {
+			pod := podcasts[i]
 			podcastTile(c, s, fmt.Sprintf("sub-%s-%d", pod.PID, i), pod)
-		}
-	})
+		})
 }
 
 func favoritesPage(c *ui.Context, s *State) {
@@ -239,9 +272,10 @@ func favoritesPage(c *ui.Context, s *State) {
 					emptyState(c, "没有收藏的单集", "在播放页点击爱心即可收藏")
 					return
 				}
-				for i, ep := range eps {
+				lazyRows(c, s, "fav-episodes", len(eps), 20, func(i int) {
+					ep := eps[i]
 					episodeRow(c, s, fmt.Sprintf("fav-%s-%d", ep.EID, i), ep, true, false)
-				}
+				})
 				return
 			}
 			if len(comments) == 0 {
@@ -407,7 +441,7 @@ func podcastPage(c *ui.Context, s *State) {
 		cover(c, "podcast-cover", pod.Image.PicURL, 148)
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(8).Children(func() {
 			display.Text(c, pod.Title, display.TextProps{Strong: true}).FontSize(25)
-			label(c, fmt.Sprintf("主播：%s · %d 期 · %s 订阅", pod.Author, pod.EpisodeCount, formatCount(pod.SubscriptionCount)), true)
+			label(c, fmt.Sprintf("主播：%s · %d 期 · %s 订阅", pod.Author, pod.EpisodeCount, formatFullCount(pod.SubscriptionCount)), true)
 			if pod.Brief != "" {
 				display.Text(c, pod.Brief, display.TextProps{Rows: 2, Type: display.TextSecondary}).LineHeight(1.5)
 			}
@@ -443,9 +477,10 @@ func podcastPage(c *ui.Context, s *State) {
 					emptyState(c, "暂无单集", "")
 					break
 				}
-				for i, ep := range eps {
+				lazyRows(c, s, "podcast-episodes", len(eps), 20, func(i int) {
+					ep := eps[i]
 					episodeRow(c, s, fmt.Sprintf("pe-%s-%d", ep.EID, i), ep, false, false)
-				}
+				})
 			case 1:
 				markdown.Markdown(c, htmlToText(pod.Description), markdown.MarkdownProps{})
 				var honors []struct {
@@ -462,11 +497,11 @@ func podcastPage(c *ui.Context, s *State) {
 					})
 				}
 			case 2:
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
-					for i, rel := range related {
+				lazyTileGrid(c, s, "related-podcasts", len(related),
+					layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}, func(i int) {
+						rel := related[i]
 						podcastTile(c, s, fmt.Sprintf("rel-%s-%d", rel.PID, i), rel)
-					}
-				})
+					})
 			}
 		})
 	})
@@ -572,11 +607,11 @@ func profilePage(c *ui.Context, s *State) {
 					emptyState(c, "还没有创建播客", "")
 					break
 				}
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 180, MaxColumns: 6, Gap: 18}).Children(func() {
-					for i, pod := range pods {
+				lazyTileGrid(c, s, "owned-podcasts", len(pods),
+					layout.GridProps{MaxItemWidth: 180, MaxColumns: 6, Gap: 18}, func(i int) {
+						pod := pods[i]
 						podcastTile(c, s, fmt.Sprintf("op-%s-%d", pod.PID, i), pod)
-					}
-				})
+					})
 			case 2:
 				if len(picks) == 0 {
 					emptyState(c, "还没有喜欢的内容", "")

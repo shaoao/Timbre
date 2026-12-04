@@ -37,11 +37,16 @@ func (s *State) Root(c *ui.Context) {
 	s.SetContext(c)
 	applyTheme(c, s)
 	tk := theme.TokensOf(c)
+	// Corner toasts are gone; the state is drained so it cannot pile up.
+	_ = s.ConsumeToast()
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
-		if msg := s.ConsumeToast(); msg != "" {
-			feedback.ShowToast(c, feedback.ToastProps{Title: msg})
-		}
+	app := ui.Column(c).Fill().Background(tk.BgLayout)
+	// Every popup gets the same frosted glass: the page behind it is blurred
+	// as a whole, which reads far more quietly than a flat dim.
+	if s.OverlayOpen() {
+		app.Blur(18)
+	}
+	app.Children(func() {
 		titleBar(c, s)
 		if s.Route() == RouteLogin || !s.LoggedIn() {
 			loginPage(c, s)
@@ -50,15 +55,16 @@ func (s *State) Root(c *ui.Context) {
 				sidebar(c, s)
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
 					contentCard(c, s)
-					playerBar(c, s)
 				})
 			})
+			// The player bar spans the whole window, so its left edge lines up
+			// with the sidebar instead of starting inside the content card.
+			playerBar(c, s)
 		}
 		expandedPlayer(c, s)
 		modalHost(c, s)
 		playlistDrawer(c, s)
 		webLoginOverlay(c, s)
-		feedback.ToastHost(c, feedback.ToastHostProps{})
 	})
 	s.ReportPlayback()
 }
@@ -181,7 +187,7 @@ func contentCard(c *ui.Context, s *State) {
 		Radius(tk.BorderRadiusLG).Background(tk.BgContainer).Border(1, tk.Border).Clip().Children(func() {
 		// The scroll area must own the remaining height; otherwise its viewport
 		// grows with the content and the wheel has nothing to scroll.
-		layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true, State: &s.contentScroll}, func() {
+		area := layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true, State: &s.contentScroll}, func() {
 			ui.Column(c).Key(pageKey(s)).FillWidth().Padding(22).Gap(16).Transition(pageFade).Children(func() {
 				switch s.Route() {
 				case RouteHome:
@@ -207,6 +213,9 @@ func contentCard(c *ui.Context, s *State) {
 				}
 			})
 		}).Grow(1).Basis(0).MinHeight(0)
+		if b := area.Bounds(); b.H > 0 {
+			s.viewTop, s.viewBottom, s.viewW = b.Y, b.Y+b.H, b.W
+		}
 	})
 }
 
