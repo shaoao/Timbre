@@ -121,8 +121,8 @@ github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS
 github.com/twitchyliquid64/golang-asm v0.15.1/go.mod h1:a1lVb/DtPvCB8fslRZhAngC2+aY1QWCk3Cedj/Gdt08=
 github.com/ugorji/go/codec v1.2.11 h1:BMaWp1Bb6fHwEtbplGBGJ498wD+LKlNSl25MjdZY4dU=
 github.com/ugorji/go/codec v1.2.11/go.mod h1:UNopzCgEMSXjBc6AOMqYvWC1ktqTAfzJZUZgYf6w6lg=
-github.com/ultrazg/xyz v1.10.2 h1:Ksl7dJHODsz5LG5V1nXyGj6994T6O6t/aP0RM440tXU=
-github.com/ultrazg/xyz v1.10.2/go.mod h1:DsGTQPafglbNqto/UM9nyBhhWFow011O18diUvnBPV8=
+github.com/ultrazg/xyz v1.10.3 h1:woccUR+yfe6Ue8Sf7QejqupA/YLU87eOUYzoviQX1Go=
+github.com/ultrazg/xyz v1.10.3/go.mod h1:DsGTQPafglbNqto/UM9nyBhhWFow011O18diUvnBPV8=
 go.uber.org/atomic v1.9.0 h1:ECmE8Bn/WFTYwEW/bpKD3M8VtR/zQVbavAoalC1PYyE=
 go.uber.org/atomic v1.9.0/go.mod h1:fEN4uk6kAWBTFdckzkM89CLk9XfWZrxpCo0nPH17wJc=
 go.uber.org/multierr v1.9.0 h1:7fIwc/ZtS0q++VgcfqFDxSBZVv/Xo49/SYnDFupUwlI=

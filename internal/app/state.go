@@ -2,12 +2,15 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/shaoao/timbre/bridge"
 	"github.com/shaoao/timbre/internal/api"
@@ -94,9 +97,20 @@ type State struct {
 	loggedIn    bool
 	booting     bool
 	message     string
+	toast       string
 	themeMode   string
 	speakerMode bool
 	offlineMode bool
+
+	// The profile being viewed is kept apart from the signed-in user: opening
+	// someone else's page must never change the avatar and name in the title
+	// bar, nor replace the account's own statistics.
+	viewedUser     api.User
+	viewedStats    api.UserStats
+	viewedPlayed   []api.Episode
+	viewedPodcasts []api.Podcast
+	viewedPicks    []api.Pick
+	profileTab     int
 
 	home      homeData
 	search    searchData
@@ -116,12 +130,15 @@ type State struct {
 	podcastKey    string
 	episodeKey    string
 
-	played    []api.Episode
-	mileage   api.Mileage
-	stickers  []api.Sticker
-	picks     []api.Episode
-	blocked   []api.User
-	followers []api.User
+	played      []api.Episode
+	playEps     []api.Episode
+	shownotesID string
+	shownotesMD string
+	mileage     api.Mileage
+	stickers    []api.Sticker
+	picks       []api.Episode
+	blocked     []api.User
+	followers   []api.User
 
 	comments    []api.Comment
 	commentEID  string
@@ -156,6 +173,16 @@ type State struct {
 	qrPollErrors  int
 	sendCountdown int
 	lastSend      time.Time
+
+	// Built-in web login (fallback): a native web view loads the official
+	// Xiaoyuzhou account site, and the session is read from its cookies once
+	// the user has signed in there.
+	webLogin    bool
+	webBusy     bool
+	webView     *mygo.WebView
+	webSession  *mygo.Session
+	webViewMake func(*mygo.Session) (*mygo.WebView, error)
+	webPolling  bool
 
 	proxyEnabled bool
 	proxyIP      string
@@ -218,8 +245,19 @@ func (s *State) goDo(fn func()) {
 func (s *State) Say(text string) {
 	s.mu.Lock()
 	s.message = text
+	s.toast = text
 	s.mu.Unlock()
 	s.invalidate()
+}
+
+// ConsumeToast hands the pending message to the render loop, which is the only
+// place allowed to add a toast to the context.
+func (s *State) ConsumeToast() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text := s.toast
+	s.toast = ""
+	return text
 }
 
 func (s *State) Message() string {
@@ -235,6 +273,13 @@ func (s *State) Bootstrap() {
 			s.setRoute(RouteLogin)
 			s.setBooting(false)
 			return
+		}
+		// The business API starts in its own goroutine, so the very first
+		// launch of the process can reach Profile before the port is open.
+		// Waiting here is what keeps a saved login from looking expired on
+		// every cold start.
+		for i := 0; i < 40 && !s.client.Ready(); i++ {
+			time.Sleep(200 * time.Millisecond)
 		}
 		user, err := s.client.Profile()
 		if err != nil {
@@ -307,7 +352,17 @@ func (s *State) Navigate(r Route, pid, uid string) {
 	if uid != "" {
 		s.uid = uid
 	}
-	if len(s.history) == 0 || s.history[0].route != r || s.history[0].pid != pid {
+	same := len(s.history) > 0 && s.at >= 0 && s.at < len(s.history) &&
+		s.history[s.at].route == r && s.history[s.at].pid == pid
+	if !same {
+		// Coming back from a Back() drops the forward entries, as a browser
+		// does; otherwise the arrows would point at stale destinations.
+		if s.at < 0 {
+			s.at = 0
+		}
+		if s.at < len(s.history) {
+			s.history = s.history[s.at:]
+		}
 		s.history = append([]routeEntry{{route: r, pid: pid, uid: uid}}, s.history...)
 		if len(s.history) > 40 {
 			s.history = s.history[:40]
@@ -368,6 +423,12 @@ func (s *State) PID() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.pid
+}
+
+func (s *State) ViewingUID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.viewedUser.UID
 }
 func (s *State) CurrentUser() api.User {
 	s.mu.RLock()
@@ -636,7 +697,7 @@ func (s *State) LoadPodcast(pid string) {
 			s.Say("加载节目失败：" + err.Error())
 			return
 		}
-		eps, err := s.client.EpisodeList(pid, "DESC", nil)
+		eps, err := s.client.EpisodeList(pid, "desc", nil)
 		var episodes []api.Episode
 		if err == nil {
 			_ = json.Unmarshal(eps.Data, &episodes)
@@ -666,25 +727,72 @@ func (s *State) SetPodcastTab(tab int) {
 	s.mu.Unlock()
 }
 
+func (s *State) SetProfileTab(tab int) {
+	s.mu.Lock()
+	s.profileTab = tab
+	s.mu.Unlock()
+}
+
+// LoadProfile loads the page of uid without touching the signed-in user.
 func (s *State) LoadProfile(uid string) {
+	s.mu.Lock()
+	s.viewedUser = api.User{UID: uid}
+	s.viewedPlayed = nil
+	s.viewedPodcasts = nil
+	s.viewedPicks = nil
+	s.mu.Unlock()
 	s.goDo(func() {
 		user, err := s.client.GetProfile(uid)
 		if err == nil {
 			s.mu.Lock()
-			s.user = user
+			s.viewedUser = user
 			s.mu.Unlock()
 		}
-		s.refreshStats(uid)
-		s.LoadPlayed(uid)
-		s.LoadStickers(uid)
+		if stats, err := s.client.UserStats(uid); err == nil {
+			s.mu.Lock()
+			s.viewedStats = stats
+			s.mu.Unlock()
+		}
+		if played, err := s.client.PlayedList(uid); err == nil {
+			s.mu.Lock()
+			s.viewedPlayed = played
+			s.mu.Unlock()
+		}
+		if pods, err := s.client.OwnedPodcasts(uid); err == nil {
+			s.mu.Lock()
+			s.viewedPodcasts = pods
+			s.mu.Unlock()
+		}
+		if picks, err := s.client.PickRecent(uid, nil); err == nil {
+			var list []api.Pick
+			_ = json.Unmarshal(picks.Data, &list)
+			s.mu.Lock()
+			s.viewedPicks = list
+			s.mu.Unlock()
+		}
 	})
+}
+
+// ProfileView returns the profile on screen and its own content.
+func (s *State) ProfileView() (api.User, api.UserStats, []api.Episode, []api.Podcast, []api.Pick, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.viewedUser, s.viewedStats,
+		append([]api.Episode(nil), s.viewedPlayed...),
+		append([]api.Podcast(nil), s.viewedPodcasts...),
+		append([]api.Pick(nil), s.viewedPicks...),
+		s.profileTab
 }
 
 func (s *State) refreshStats(uid string) error {
 	stats, err := s.client.UserStats(uid)
 	if err == nil {
 		s.mu.Lock()
-		s.stats = stats
+		if uid != "" && uid == s.user.UID {
+			s.stats = stats
+		} else {
+			s.viewedStats = stats
+		}
 		s.mu.Unlock()
 	}
 	return err
@@ -715,6 +823,25 @@ func (s *State) Preference() api.Preference {
 }
 
 func (s *State) UpdatePreference(key string, value bool) {
+	// Update the view model at once; waiting for the round trip made the
+	// switch visibly jump back before it settled.
+	s.mu.Lock()
+	switch key {
+	case "isRecentPlayedHidden":
+		s.preference.IsRecentPlayedHidden = value
+	case "isListenMileageHiddenInComment":
+		s.preference.IsListenMileageHiddenInComment = value
+	case "isStickerLibraryHidden":
+		s.preference.IsStickerLibraryHidden = value
+	case "isStickerBoardHidden":
+		s.preference.IsStickerBoardHidden = value
+	case "rejectHotPush":
+		s.preference.RejectHotPush = value
+	case "rejectRecommendation":
+		s.preference.RejectRecommendation = value
+	}
+	s.mu.Unlock()
+	s.invalidate()
 	s.goDo(func() {
 		if err := s.client.PreferenceUpdate(key, value); err != nil {
 			s.Say("更新偏好失败：" + err.Error())
@@ -724,12 +851,13 @@ func (s *State) UpdatePreference(key string, value bool) {
 	})
 }
 
+// LoadPlayed refreshes the "recently played" section of the profile on screen.
 func (s *State) LoadPlayed(uid string) {
 	s.goDo(func() {
 		list, err := s.client.PlayedList(uid)
 		if err == nil {
 			s.mu.Lock()
-			s.played = list
+			s.viewedPlayed = list
 			s.mu.Unlock()
 		}
 	})
@@ -869,6 +997,10 @@ func (s *State) PlayEpisode(ep api.Episode, autoplay bool, startAt float64) {
 		}
 		s.mu.Lock()
 		s.currentEp = ep
+		if ep.PID != "" && ep.PID == s.podcast.PID {
+			// Keep the podcast's episode order for prev/next and auto-play.
+			s.playEps = append([]api.Episode(nil), s.podcastEps...)
+		}
 		s.mu.Unlock()
 		s.player.AddToPlaylist(item)
 		if err := s.player.Load(item, startAt); err != nil {
@@ -882,6 +1014,10 @@ func (s *State) PlayEpisode(ep api.Episode, autoplay bool, startAt float64) {
 		_ = viper.WriteConfig()
 		_ = s.client.PlayedHistoryUpdate(ep.EID)
 		s.lastReport = time.Now()
+		if s.PlayerExpanded() {
+			s.LoadComments(ep.EID)
+			s.LoadLiveCount(ep.EID)
+		}
 	})
 }
 
@@ -926,6 +1062,48 @@ func (s *State) onEpisodeEnded(item player.Item) {
 	s.goDo(func() {
 		s.reportMileage(item, item.Duration, item.Duration)
 	})
+	// Continue with the next episode of the podcast the user was listening
+	// to, which is what both the web player and the app do.
+	s.PlaySibling(1)
+}
+
+// PlaySibling moves to the previous/next episode of the podcast currently on
+// screen. The player's own queue only holds resolved URLs, so it cannot move
+// through a podcast before each episode has been opened; this resolves the
+// neighbour on demand instead.
+func (s *State) PlaySibling(delta int) {
+	s.mu.RLock()
+	eps := append([]api.Episode(nil), s.playEps...)
+	cur := s.currentEp
+	s.mu.RUnlock()
+	if len(eps) == 0 || cur.EID == "" {
+		if delta > 0 {
+			s.player.PlayNext()
+		} else {
+			s.player.PlayPrev()
+		}
+		return
+	}
+	idx := -1
+	for i, ep := range eps {
+		if ep.EID == cur.EID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	next := idx + delta
+	if next < 0 || next >= len(eps) {
+		if delta > 0 {
+			s.Say("已经是最后一集啦")
+		} else {
+			s.Say("已经是第一集啦")
+		}
+		return
+	}
+	s.PlayEpisode(eps[next], true, 0)
 }
 
 // ReportPlayback mirrors the original 60s progress and mileage reports.
@@ -960,13 +1138,32 @@ func (s *State) reportMileage(item player.Item, from, to float64) {
 }
 
 func (s *State) ToggleFavorite(ep api.Episode) {
+	target := !ep.IsFavorited
+	s.mu.Lock()
+	if s.currentEp.EID == ep.EID {
+		s.currentEp.IsFavorited = target
+	}
+	for i := range s.podcastEps {
+		if s.podcastEps[i].EID == ep.EID {
+			s.podcastEps[i].IsFavorited = target
+		}
+	}
+	for i := range s.playEps {
+		if s.playEps[i].EID == ep.EID {
+			s.playEps[i].IsFavorited = target
+		}
+	}
+	s.mu.Unlock()
+	s.invalidate()
 	s.goDo(func() {
-		if err := s.client.FavoriteEpisodeUpdate(ep.EID, !ep.IsFavorited); err != nil {
+		if err := s.client.FavoriteEpisodeUpdate(ep.EID, target); err != nil {
 			s.Say("操作失败：" + err.Error())
 			return
 		}
 		s.Say("已更新收藏")
-		s.LoadFavorites()
+		if s.Route() == RouteFavorites {
+			s.LoadFavorites()
+		}
 	})
 }
 
@@ -1072,6 +1269,23 @@ func (s *State) CurrentEpisode() api.Episode {
 	return s.currentEp
 }
 
+// Shownotes converts the episode's HTML shownotes once; doing it every frame
+// made long show notes visibly heavy.
+func (s *State) Shownotes(ep api.Episode) string {
+	s.mu.RLock()
+	if ep.EID != "" && s.shownotesID == ep.EID {
+		text := s.shownotesMD
+		s.mu.RUnlock()
+		return text
+	}
+	s.mu.RUnlock()
+	text := shownotesText(ep.Shownotes)
+	s.mu.Lock()
+	s.shownotesID, s.shownotesMD = ep.EID, text
+	s.mu.Unlock()
+	return text
+}
+
 func (s *State) Comments() []api.Comment {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1088,8 +1302,13 @@ func (s *State) SetCommentSort(v int) {
 }
 
 func (s *State) CreateComment(text, replyTo string) {
-	eid := s.player.Current().EID
+	s.mu.RLock()
+	eid := s.commentEID
+	s.mu.RUnlock()
 	if eid == "" {
+		eid = s.player.Current().EID
+	}
+	if eid == "" || strings.TrimSpace(text) == "" {
 		return
 	}
 	s.goDo(func() {
@@ -1098,6 +1317,7 @@ func (s *State) CreateComment(text, replyTo string) {
 			return
 		}
 		s.Say("评论已发表")
+		s.SetReplyTo("")
 		s.LoadComments(eid)
 	})
 }
@@ -1108,8 +1328,39 @@ func (s *State) LikeComment(c api.Comment) {
 			s.Say("操作失败：" + err.Error())
 			return
 		}
-		s.LoadComments(s.player.Current().EID)
+		s.reloadComments()
 	})
+}
+
+func (s *State) ToggleCollectComment(c api.Comment) {
+	s.goDo(func() {
+		var err error
+		if c.Collected {
+			err = s.client.CommentCollectRemove(c.ID)
+		} else {
+			err = s.client.CommentCollectCreate(c.ID)
+		}
+		if err != nil {
+			s.Say("操作失败：" + err.Error())
+			return
+		}
+		s.Say("已更新收藏")
+		s.reloadComments()
+	})
+}
+
+// reloadComments refreshes the list the user is currently looking at, whether
+// that is the player sheet or a standalone comment drawer.
+func (s *State) reloadComments() {
+	s.mu.RLock()
+	eid := s.commentEID
+	s.mu.RUnlock()
+	if eid == "" {
+		eid = s.player.Current().EID
+	}
+	if eid != "" {
+		s.LoadComments(eid)
+	}
 }
 
 func (s *State) LoadSettings() {
@@ -1194,34 +1445,56 @@ func (s *State) Logout() {
 	})
 }
 
+// SendCode opens the official Aliyun captcha page in the browser. Xiaoyuzhou
+// now rejects SMS requests without a captcha token, so this is the only path
+// that keeps phone login working without tripping its risk control.
 func (s *State) SendCode() {
 	phone := normalizePhone(s.Phone())
 	if !validPhone(phone) {
 		s.Say("请输入正确的手机号")
 		return
 	}
+	if s.Countdown() > 0 {
+		return
+	}
 	s.goDo(func() {
-		if err := s.client.SendCode(phone, ""); err != nil {
-			s.Say("验证码发送失败：" + err.Error())
+		url, err := api.StartCaptchaFlow(phone, "+86", func(param string) error {
+			if err := s.client.SendCodeWithCaptcha(phone, "+86", param); err != nil {
+				return err
+			}
+			s.beginSendCountdown()
+			s.Say("验证码已发送，请回到本窗口输入")
+			return nil
+		})
+		if err != nil {
+			s.Say("验证码发送失败：" + err.Error() + "。可改用「网页版登录」。")
 			return
 		}
-		s.mu.Lock()
-		s.sendCountdown = 60
-		s.lastSend = time.Now()
-		s.mu.Unlock()
-		go func() {
-			for i := 0; i < 60; i++ {
-				time.Sleep(time.Second)
-				s.mu.Lock()
-				if s.sendCountdown > 0 {
-					s.sendCountdown--
-				}
-				s.mu.Unlock()
-				s.invalidate()
-			}
-		}()
-		s.Say("验证码已发送")
+		if err := bridge.OpenURL(url); err != nil {
+			s.Say("无法打开验证页面：" + err.Error())
+			return
+		}
+		s.Say("已打开浏览器，完成人机验证后验证码会发送到手机")
 	})
+}
+
+func (s *State) beginSendCountdown() {
+	s.mu.Lock()
+	s.sendCountdown = 60
+	s.lastSend = time.Now()
+	s.mu.Unlock()
+	s.invalidate()
+	go func() {
+		for i := 0; i < 60; i++ {
+			time.Sleep(time.Second)
+			s.mu.Lock()
+			if s.sendCountdown > 0 {
+				s.sendCountdown--
+			}
+			s.mu.Unlock()
+			s.invalidate()
+		}
+	}()
 }
 
 func normalizePhone(v string) string {
@@ -1265,38 +1538,52 @@ func (s *State) LoginWithCode() {
 			s.Say("登录失败：" + err.Error())
 			return
 		}
-		_ = api.CacheProfile(user)
+		// The login response carries the profile, but fetch it again when the
+		// shape is unexpected so the header never shows an empty account.
+		if user.UID == "" {
+			if profile, perr := s.client.Profile(); perr == nil {
+				user = profile
+			}
+		}
+		if user.UID != "" {
+			_ = api.CacheProfile(user)
+		}
 		s.mu.Lock()
 		s.user = user
 		s.loggedIn = true
 		s.mu.Unlock()
-		s.Say(fmt.Sprintf("欢迎，%s", user.Nickname))
+		if user.Nickname != "" {
+			s.Say(fmt.Sprintf("欢迎，%s", user.Nickname))
+		} else {
+			s.Say("登录成功")
+		}
 		s.LoadHome()
+		if user.UID != "" {
+			go func() { _ = s.refreshStats(user.UID) }()
+			go func() { _ = s.refreshPreference() }()
+		}
 		s.setRoute(RouteHome)
 	})
 }
 
 func (s *State) StartQRLogin() {
 	s.mu.Lock()
-	if s.qrCreating || s.qrURL != "" && (s.qrStatus == "WAITING" || s.qrStatus == "SCANNED") {
+	if s.qrCreating || (s.qrURL != "" && (s.qrStatus == "WAITING" || s.qrStatus == "SCANNED")) {
 		s.mu.Unlock()
 		return
 	}
 	s.qrCreating = true
-	s.qrURL, s.qrID, s.qrStatus = "", "", "CREATING"
+	s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = "", "", "CREATING", 0
 	s.mu.Unlock()
 	s.invalidate()
 
 	s.goDo(func() {
-		defer func() {
-			s.mu.Lock()
-			s.qrCreating = false
-			s.mu.Unlock()
-		}()
 		url, id, err := s.client.QRCodeCreate()
+
+		s.mu.Lock()
+		s.qrCreating = false
 		if err != nil || url == "" {
-			s.mu.Lock()
-			s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = "", "", "FAILED", 0
+			s.qrURL, s.qrID, s.qrStatus = "", "", "FAILED"
 			s.mu.Unlock()
 			s.invalidate()
 			if err != nil {
@@ -1306,74 +1593,135 @@ func (s *State) StartQRLogin() {
 			}
 			return
 		}
-		s.mu.Lock()
-		s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = url, id, "WAITING", 0
+		s.qrURL, s.qrID, s.qrStatus = url, id, "WAITING"
 		s.mu.Unlock()
 		s.invalidate()
 
-		go func() {
-			for i := 0; i < 120; i++ {
-				time.Sleep(time.Second)
-				s.mu.RLock()
-				currentID, login := s.qrID, s.loggedIn
-				s.mu.RUnlock()
-				if currentID != id || login {
-					return
-				}
-				status, access, refresh, err := s.client.QRCodeLogin(id)
-				if err != nil {
-					s.mu.Lock()
-					s.qrPollErrors++
-					failed := s.qrPollErrors >= 5
-					if failed {
-						s.qrStatus = "FAILED"
-					}
-					s.mu.Unlock()
-					if failed {
-						s.invalidate()
-						s.Say("二维码状态查询失败：" + err.Error())
-						return
-					}
-					continue
-				}
-				status = normalizeQRStatus(status)
-				s.mu.Lock()
-				changed := s.qrStatus != status
-				s.qrStatus = status
-				s.qrPollErrors = 0
-				s.mu.Unlock()
-				if changed {
-					s.invalidate()
-				}
-				if err == nil && access != "" {
-					if err := api.SetTokens(access, refresh); err != nil {
-						s.Say("保存登录信息失败：" + err.Error())
-						return
-					}
-					user, err := s.client.Profile()
-					if err != nil {
-						if cached, ok := api.CachedProfile(); ok {
-							user = cached
-						}
-					}
-					if user.UID != "" {
-						_ = api.CacheProfile(user)
-						s.mu.Lock()
-						s.user, s.loggedIn = user, true
-						s.mu.Unlock()
-						s.setRoute(RouteHome)
-						s.LoadHome()
-					}
-					return
-				}
-				if status == "EXPIRED" || status == "USED" {
-					// Refresh silently: no button for the user to press.
-					s.StartQRLogin()
-					return
-				}
-			}
-		}()
+		s.pollQRLogin(id)
 	})
+}
+
+// pollQRLogin follows one code until it is confirmed, expires or the user
+// leaves. The delay is jittered and backs off after failures: a steady,
+// machine-precise one-second loop is exactly the pattern risk control watches for.
+func (s *State) pollQRLogin(id string) {
+	for i := 0; i < 120; i++ {
+		s.mu.RLock()
+		currentID, login, errs := s.qrID, s.loggedIn, s.qrPollErrors
+		s.mu.RUnlock()
+		if currentID != id || login {
+			return
+		}
+		time.Sleep(qrPollDelay(errs))
+
+		status, access, refresh, err := s.client.QRCodeLogin(id)
+		if err != nil {
+			// A 400 means the code is gone: expired, used or unknown. Stop
+			// polling and let the user ask for a new one.
+			var se *api.HTTPStatusError
+			if errors.As(err, &se) && (se.Code == http.StatusBadRequest || se.Code == http.StatusUnauthorized) {
+				// The panel itself tells the user the code is no longer usable.
+				s.setQRStatus("EXPIRED")
+				return
+			}
+			s.mu.Lock()
+			s.qrPollErrors++
+			failed := s.qrPollErrors >= 5
+			if failed {
+				s.qrStatus = "FAILED"
+			}
+			s.mu.Unlock()
+			if failed {
+				s.invalidate()
+				s.Say("二维码状态查询失败：" + err.Error())
+				return
+			}
+			continue
+		}
+
+		status = normalizeQRStatus(status)
+		s.setQRStatus(status)
+		if access != "" {
+			s.finishQRLogin(access, refresh)
+			return
+		}
+		if status == "EXPIRED" || status == "USED" {
+			s.setQRStatus("EXPIRED")
+			return
+		}
+	}
+	s.setQRStatus("EXPIRED")
+}
+
+// finishQRLogin stores the scanned session, loads the profile and enters the
+// app. Every step reports progress so a failed request never leaves the
+// window silently sitting on the login page.
+func (s *State) finishQRLogin(access, refresh string) {
+	s.setQRStatus("USED")
+	if err := api.SetTokens(access, refresh); err != nil {
+		s.Say("保存登录信息失败：" + err.Error())
+		return
+	}
+
+	user, err := s.client.Profile()
+	if err != nil {
+		if cached, ok := api.CachedProfile(); ok {
+			user = cached
+		}
+	}
+	if user.UID != "" {
+		_ = api.CacheProfile(user)
+		s.mu.Lock()
+		s.user = user
+		s.mu.Unlock()
+	}
+
+	s.mu.Lock()
+	s.loggedIn = true
+	s.mu.Unlock()
+
+	if user.Nickname != "" {
+		s.Say(fmt.Sprintf("欢迎，%s", user.Nickname))
+	} else if err != nil {
+		s.Say("已登录，但获取个人资料失败：" + err.Error())
+	} else {
+		s.Say("登录成功")
+	}
+
+	s.LoadHome()
+	if user.UID != "" {
+		go func() { _ = s.refreshStats(user.UID) }()
+		go func() { _ = s.refreshPreference() }()
+	}
+	s.setRoute(RouteHome)
+}
+
+func (s *State) setQRStatus(status string) {
+	s.mu.Lock()
+	changed := s.qrStatus != status
+	if changed {
+		s.qrStatus = status
+		s.qrPollErrors = 0
+	}
+	s.mu.Unlock()
+	if changed {
+		s.invalidate()
+	}
+}
+
+// qrPollDelay keeps polling human-paced: about 1.1s with jitter, slowing
+// down after failures so a flaky network never turns into a request flood.
+func qrPollDelay(errs int) time.Duration {
+	base := 1100 * time.Millisecond
+	if errs > 0 {
+		extra := time.Duration(errs) * 700 * time.Millisecond
+		if extra > 4*time.Second {
+			extra = 4 * time.Second
+		}
+		base += extra
+	}
+	jitter := time.Duration(time.Now().UnixNano()%400) * time.Millisecond
+	return base + jitter
 }
 
 // normalizeQRStatus folds the upstream spelling "WAITTING" into WAITING.
@@ -1403,6 +1751,11 @@ func (s *State) SetLoginTab(v int) {
 	s.mu.Lock()
 	changed := s.loginTab != v
 	s.loginTab = v
+	if changed && v == 0 {
+		// Leaving the QR page abandons the code, as the web client does: a
+		// later confirmation must not log in behind the SMS form.
+		s.qrURL, s.qrID, s.qrStatus = "", "", ""
+	}
 	s.mu.Unlock()
 	s.invalidate()
 	if changed && v == 1 {
@@ -1430,6 +1783,159 @@ func (s *State) SetCode(v string) {
 	s.mu.Lock()
 	s.code = v
 	s.mu.Unlock()
+}
+
+// SetWebLoginFactory wires the native web view used by the fallback login.
+// main.go sets it once the window exists; tests leave it nil.
+func (s *State) SetWebLoginFactory(sess *mygo.Session, make func(*mygo.Session) (*mygo.WebView, error)) {
+	s.mu.Lock()
+	s.webSession, s.webViewMake = sess, make
+	s.mu.Unlock()
+}
+
+func (s *State) IsWebLoginOpen() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.webLogin
+}
+
+func (s *State) WebLoginView() *mygo.WebView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.webView
+}
+
+// OpenWebLogin shows the official Xiaoyuzhou account site inside the window.
+// Signing in there writes the same session cookies the app uses, so the
+// account, subscriptions and history are exactly those of the web client.
+func (s *State) OpenWebLogin() {
+	s.mu.Lock()
+	if s.webViewMake == nil {
+		s.mu.Unlock()
+		s.Say("当前环境不支持内置网页登录，请使用扫码登录")
+		return
+	}
+	s.webLogin = true
+	s.webBusy = true
+	sess, make := s.webSession, s.webViewMake
+	s.mu.Unlock()
+	s.invalidate()
+
+	s.goDo(func() {
+		if sess == nil {
+			sess = mygo.NewSession("xiaoyuzhou-web")
+			s.mu.Lock()
+			s.webSession = sess
+			s.mu.Unlock()
+		}
+		view, err := make(sess)
+		s.mu.Lock()
+		s.webBusy = false
+		if err != nil {
+			s.webLogin = false
+			s.mu.Unlock()
+			s.Say("网页登录启动失败：" + err.Error())
+			return
+		}
+		s.webView = view
+		already := s.webPolling
+		s.webPolling = true
+		s.mu.Unlock()
+		s.invalidate()
+		if !already {
+			s.pollWebLogin()
+		}
+	})
+}
+
+func (s *State) CloseWebLogin() {
+	s.mu.Lock()
+	view := s.webView
+	s.webView = nil
+	s.webLogin = false
+	s.webPolling = false
+	s.mu.Unlock()
+	if view != nil {
+		view.Destroy()
+	}
+	s.invalidate()
+}
+
+// pollWebLogin watches the web view's cookies for the session tokens. It runs
+// while the panel is open and stops as soon as they appear or it is closed.
+func (s *State) pollWebLogin() {
+	for i := 0; i < 600; i++ {
+		time.Sleep(1200 * time.Millisecond)
+		s.mu.RLock()
+		open, sess := s.webLogin, s.webSession
+		s.mu.RUnlock()
+		if !open || sess == nil {
+			return
+		}
+		access, refresh := readWebTokens(sess)
+		if access == "" {
+			continue
+		}
+		s.finishWebLogin(access, refresh)
+		return
+	}
+	s.Say("网页登录超时，请关闭窗口后重试")
+}
+
+func readWebTokens(sess *mygo.Session) (access, refresh string) {
+	list, err := sess.Cookies.List(mygo.CookieFilter{Domain: "xiaoyuzhoufm.com"})
+	if err != nil {
+		return "", ""
+	}
+	for _, c := range list {
+		switch strings.ToLower(c.Name) {
+		case "x-jike-access-token":
+			access = strings.TrimSpace(c.Value)
+		case "x-jike-refresh-token":
+			refresh = strings.TrimSpace(c.Value)
+		}
+	}
+	return access, refresh
+}
+
+func (s *State) finishWebLogin(access, refresh string) {
+	if err := api.SetTokens(access, refresh); err != nil {
+		s.Say("保存登录信息失败：" + err.Error())
+		return
+	}
+	user, err := s.client.Profile()
+	if err != nil {
+		if cached, ok := api.CachedProfile(); ok {
+			user = cached
+		}
+	}
+	if user.UID != "" {
+		_ = api.CacheProfile(user)
+	}
+	s.mu.Lock()
+	s.webLogin = false
+	s.webPolling = false
+	view := s.webView
+	s.webView = nil
+	if user.UID != "" {
+		s.user = user
+	}
+	s.loggedIn = true
+	s.mu.Unlock()
+	if view != nil {
+		view.Destroy()
+	}
+	if user.Nickname != "" {
+		s.Say(fmt.Sprintf("欢迎，%s", user.Nickname))
+	} else {
+		s.Say("网页版登录成功")
+	}
+	s.LoadHome()
+	if user.UID != "" {
+		go func() { _ = s.refreshStats(user.UID) }()
+		go func() { _ = s.refreshPreference() }()
+	}
+	s.setRoute(RouteHome)
 }
 func (s *State) OpenProfile(uid string) {
 	s.mu.Lock()
@@ -1558,8 +2064,16 @@ func (s *State) Progress() float32 {
 func (s *State) SetPlayerExpanded(v bool) {
 	s.mu.Lock()
 	s.playerExpanded = v
+	eid := s.player.Current().EID
+	load := v && eid != "" && s.commentEID != eid
 	s.mu.Unlock()
 	s.invalidate()
+	if load {
+		// Opening the sheet must fetch the episode's comments and listeners;
+		// without this the drawer only ever showed an empty list.
+		s.LoadComments(eid)
+		s.LoadLiveCount(eid)
+	}
 }
 func (s *State) PlayerExpanded() bool {
 	s.mu.RLock()

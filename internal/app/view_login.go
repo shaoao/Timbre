@@ -38,7 +38,7 @@ func loginPage(c *ui.Context, s *State) {
 				loginTabs(c, s)
 				// A fixed-height stage keeps the card from moving when tabs change.
 				ui.Box(c).Key(fmt.Sprintf("login-panel-%d", s.LoginTab())).
-					Width(384).Height(216).Justify(ui.Center).AlignItems(ui.Center).
+					Width(384).Height(258).Justify(ui.Center).AlignItems(ui.Center).
 					Transition(loginFade).Children(func() {
 					if s.LoginTab() == 0 {
 						smsForm(c, s)
@@ -57,23 +57,40 @@ func loginPage(c *ui.Context, s *State) {
 	})
 }
 
-// loginTabs is just two centred text buttons: no outer track, no border.
+// loginTabPill is the identity shared by the highlight behind the active tab,
+// so switching tabs slides it across instead of blinking.
+type loginTabPill struct{}
+
+var loginTabSlide = ui.ElementTransition{
+	Duration: 220 * time.Millisecond,
+	Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
+	Match:    loginTabPill{},
+}
+
+// loginTabs is two centred text buttons with a highlight that glides from one
+// to the other.
 func loginTabs(c *ui.Context, s *State) {
 	tk := theme.TokensOf(c)
-	ui.Row(c).Height(34).Justify(ui.Center).AlignItems(ui.Center).Gap(12).Label("login-tabs").Children(func() {
+	active := s.LoginTab()
+	ui.Row(c).Height(38).Justify(ui.Center).AlignItems(ui.Center).Gap(4).Label("login-tabs").Children(func() {
 		for i, title := range []string{"短信登录", "扫码登录"} {
-			active := s.LoginTab() == i
-			b := ui.ButtonBase(c).Height(34).PaddingX(16).Radius(8).
+			b := ui.ButtonBase(c).Height(34).PaddingX(18).Radius(8).
 				FontSize(13).FontWeight(500).Cursor(ui.CursorPointer)
-			if active {
-				b.Background(tk.FillSecondary).TextColor(tk.Text)
+			if i == active {
+				b.TextColor(tk.Text)
 			} else {
 				b.TextColor(tk.TextSecondary)
 			}
 			if b.Clicked() {
 				s.SetLoginTab(i)
 			}
-			b.Children(func() { ui.Text(c, title).SingleLine() })
+			b.Children(func() {
+				if i == active {
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Radius(8).Background(tk.FillSecondary).ZIndex(-1).Transition(loginTabSlide)
+				}
+				ui.Text(c, title).SingleLine()
+			})
 		}
 	})
 }
@@ -91,6 +108,8 @@ func smsForm(c *ui.Context, s *State) {
 			flatButton(c, text, false, countdown > 0, s.SendCode).Width(104).Height(40)
 		})
 		flatButton(c, "登录", true, false, s.LoginWithCode).Height(40)
+		flatButton(c, "手机号收不到验证码？使用网页版登录", false, false, s.OpenWebLogin).Height(38)
+		label(c, "获取验证码会在浏览器打开小宇宙官方人机验证，通过后验证码会发送到手机。", true)
 	})
 }
 
@@ -134,22 +153,26 @@ func qrPanel(c *ui.Context, s *State) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Width(348).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
 		switch {
+		case url != "" && status == "EXPIRED":
+			// A stale code must not look scannable.
+			ui.Box(c).Size(160, 160).Radius(12).Background(tk.FillQuaternary).Center().Children(func() {
+				label(c, "二维码已失效", true)
+			})
+			label(c, "二维码已失效，请重新获取", true)
+			flatButton(c, "重新获取", true, false, s.StartQRLogin).Width(104).Height(36)
 		case url != "":
 			state := code.QRActive
+			hint := "请使用小宇宙 App 扫码"
 			switch status {
 			case "CREATING":
 				state = code.QRLoading
-			case "EXPIRED":
-				state = code.QRExpired
-			}
-			code.QRCode(c, url, code.QRCodeProps{Size: 160, Status: state})
-			hint := "请使用小宇宙 App 扫码"
-			switch status {
+				hint = "正在生成二维码…"
 			case "SCANNED":
 				hint = "已扫描，请在手机上确认"
-			case "EXPIRED":
-				hint = "二维码已过期，正在自动刷新…"
+			case "USED":
+				hint = "登录成功，正在进入…"
 			}
+			code.QRCode(c, url, code.QRCodeProps{Size: 160, Status: state})
 			label(c, hint, true)
 		case status == "CREATING":
 			ui.Box(c).Size(160, 160).Radius(12).Background(tk.FillQuaternary)
@@ -161,6 +184,35 @@ func qrPanel(c *ui.Context, s *State) {
 				label(c, "二维码获取失败", true)
 			})
 			flatButton(c, "重试", false, false, s.StartQRLogin).Width(90).Height(36)
+		}
+		flatButton(c, "改用网页版登录", false, false, s.OpenWebLogin).Height(34)
+	})
+}
+
+// webLoginOverlay shows the official account site inside the window. The
+// session it creates is read back from the web view's cookies, so the app
+// receives the same account, subscriptions and history as the web client.
+func webLoginOverlay(c *ui.Context, s *State) {
+	if !s.IsWebLoginOpen() {
+		return
+	}
+	tk := theme.TokensOf(c)
+	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(200).
+		Background(tk.BgLayout).Children(func() {
+		ui.Row(c).Height(48).Shrink(0).Padding(0, 12).Gap(8).AlignItems(ui.Center).
+			Background(tk.BgContainerSecondary).Border(0, tk.Border).Children(func() {
+			display.Text(c, "小宇宙网页版登录", display.TextProps{Strong: true}).FontSize(14)
+			label(c, "登录成功后会自动返回 Timbre", true)
+			ui.Box(c).Grow(1)
+			flatButton(c, "关闭", false, false, s.CloseWebLogin).Width(72).Height(30)
+		})
+		if view := s.WebLoginView(); view != nil {
+			ui.WebView(c, view).Grow(1).Basis(0).MinHeight(0)
+		} else {
+			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
+				display.Text(c, "正在加载小宇宙登录页…", display.TextProps{}).FontSize(14)
+				label(c, "首次加载可能需要几秒", true)
+			})
 		}
 	})
 }

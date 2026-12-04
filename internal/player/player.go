@@ -5,6 +5,7 @@
 package player
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,14 +21,14 @@ import (
 )
 
 type Item struct {
-	URL       string
-	EID       string
-	PID       string
-	Title     string
-	Cover     string
-	Podcast   string
-	Duration  float64
-	IsTrial   bool
+	URL      string
+	EID      string
+	PID      string
+	Title    string
+	Cover    string
+	Podcast  string
+	Duration float64
+	IsTrial  bool
 }
 
 // httpSeeker streams an HTTP resource while satisfying io.ReadSeeker, so
@@ -46,16 +47,29 @@ func newHTTPSeeker(url string) *httpSeeker {
 	return &httpSeeker{client: &http.Client{Timeout: 0}, url: url, length: -1}
 }
 
+const audioUserAgent = "timbre/0.9.4"
+
 func (s *httpSeeker) open(at int64) error {
 	if s.body != nil {
 		_ = s.body.Close()
 		s.body = nil
 	}
+	if at < 0 {
+		at = 0
+	}
+	// Asking for a range that starts at or past the end makes the CDN answer
+	// 416. The decoders probe the stream by seeking to the end, so satisfy
+	// that read with an empty body instead of failing the whole episode.
+	if s.length >= 0 && at >= s.length {
+		s.body = io.NopCloser(bytes.NewReader(nil))
+		s.pos = at
+		return nil
+	}
 	req, err := http.NewRequest(http.MethodGet, s.url, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "timbre/0.9.4")
+	req.Header.Set("User-Agent", audioUserAgent)
 	if at > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", at))
 	}
@@ -63,20 +77,100 @@ func (s *httpSeeker) open(at int64) error {
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if total := contentRangeTotal(resp.Header.Get("Content-Range")); total >= 0 {
+			s.length = total
+		}
+		resp.Body.Close()
+		s.body = io.NopCloser(bytes.NewReader(nil))
+		s.pos = at
+		if s.length >= 0 && s.pos > s.length {
+			s.pos = s.length
+		}
+		return nil
+	}
 	if resp.StatusCode >= 400 {
 		resp.Body.Close()
 		return fmt.Errorf("音频请求失败: HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusPartialContent {
-		if cl := resp.ContentLength; cl > 0 {
+		if total := contentRangeTotal(resp.Header.Get("Content-Range")); total >= 0 {
+			s.length = total
+		} else if cl := resp.ContentLength; cl > 0 {
 			s.length = at + cl
 		}
-	} else if cl := resp.ContentLength; cl > 0 {
-		s.length = cl
+	} else {
+		// A server that ignores Range still streams from byte zero, so drop
+		// the bytes we already consumed to keep the decoder aligned.
+		if at > 0 {
+			if _, err := io.CopyN(io.Discard, resp.Body, at); err != nil {
+				resp.Body.Close()
+				return err
+			}
+		}
+		if cl := resp.ContentLength; cl > 0 {
+			s.length = cl
+		}
 	}
 	s.headers = resp.Header
 	s.body = resp.Body
 	s.pos = at
+	return nil
+}
+
+// contentRangeTotal reads the total size out of either "bytes 0-1/1234" or
+// the unsatisfied form "bytes */1234".
+func contentRangeTotal(v string) int64 {
+	if v == "" {
+		return -1
+	}
+	slash := -1
+	for i := len(v) - 1; i >= 0; i-- {
+		if v[i] == '/' {
+			slash = i
+			break
+		}
+	}
+	if slash < 0 || slash == len(v)-1 {
+		return -1
+	}
+	n, err := strconv.ParseInt(v[slash+1:], 10, 64)
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
+}
+
+// probeLength fills in the stream size with HEAD, then a one-byte range for
+// servers that omit Content-Length on HEAD.
+func (s *httpSeeker) probeLength() error {
+	req, err := http.NewRequest(http.MethodHead, s.url, nil)
+	if err == nil {
+		req.Header.Set("User-Agent", audioUserAgent)
+		if resp, err := s.client.Do(req); err == nil {
+			if cl := resp.ContentLength; cl > 0 {
+				s.length = cl
+			}
+			resp.Body.Close()
+		}
+	}
+	if s.length >= 0 {
+		return nil
+	}
+	req, err = http.NewRequest(http.MethodGet, s.url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", audioUserAgent)
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if total := contentRangeTotal(resp.Header.Get("Content-Range")); total >= 0 {
+		s.length = total
+	}
 	return nil
 }
 
@@ -105,6 +199,11 @@ func (s *httpSeeker) Seek(offset int64, whence int) (int64, error) {
 	case io.SeekCurrent:
 		base = s.pos
 	case io.SeekEnd:
+		if s.length < 0 {
+			if err := s.probeLength(); err != nil {
+				return 0, err
+			}
+		}
 		base = s.length
 	case io.SeekStart:
 	default:
@@ -113,6 +212,9 @@ func (s *httpSeeker) Seek(offset int64, whence int) (int64, error) {
 	next := base + offset
 	if next < 0 {
 		next = 0
+	}
+	if s.length >= 0 && next > s.length {
+		next = s.length
 	}
 	if next == s.pos && s.body != nil {
 		return next, nil
@@ -384,6 +486,27 @@ func (p *Player) ClearPlaylist() {
 	p.queue = nil
 	p.mu.Unlock()
 	p.notify()
+}
+
+func (p *Player) PlayPrev() {
+	p.mu.Lock()
+	var prev Item
+	found := false
+	for i, item := range p.queue {
+		if item.EID == p.current.EID && i > 0 {
+			prev = p.queue[i-1]
+			found = true
+			break
+		}
+	}
+	p.mu.Unlock()
+	if found {
+		go func() {
+			if err := p.Load(prev, 0); err == nil {
+				p.Play()
+			}
+		}()
+	}
 }
 
 func (p *Player) PlayNext() {

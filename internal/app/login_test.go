@@ -113,6 +113,47 @@ func TestPhoneValidation(t *testing.T) {
 	}
 }
 
+func TestQRScannedAndConfirmedHints(t *testing.T) {
+	s := testState()
+	s.mu.Lock()
+	s.loginTab, s.qrURL, s.qrStatus = 1, "https://example.com/login", "SCANNED"
+	s.mu.Unlock()
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		loginPage(c, s)
+	}, 1000, 700)
+	tt.Frame()
+	if !tt.HasText("已扫描，请在手机上确认") {
+		t.Fatalf("scanned hint missing: %v", tt.Texts())
+	}
+
+	s.mu.Lock()
+	s.qrStatus = "USED"
+	s.mu.Unlock()
+	tt.Frame()
+	if !tt.HasText("登录成功，正在进入…") {
+		t.Fatalf("confirmed hint missing: %v", tt.Texts())
+	}
+}
+
+func TestQRExpiredOffersRetry(t *testing.T) {
+	s := testState()
+	s.mu.Lock()
+	s.loginTab, s.qrURL, s.qrStatus = 1, "https://example.com/login", "EXPIRED"
+	s.mu.Unlock()
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		loginPage(c, s)
+	}, 1000, 700)
+	tt.Frame()
+	if !tt.HasText("二维码已失效，请重新获取") {
+		t.Fatalf("expired hint missing: %v", tt.Texts())
+	}
+	if !tt.HasText("重新获取") {
+		t.Fatalf("retry button missing: %v", tt.Texts())
+	}
+}
+
 func TestQRTabRendersCodeImmediately(t *testing.T) {
 	s := testState()
 	s.mu.Lock()

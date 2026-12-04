@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -54,7 +55,7 @@ func modalHost(c *ui.Context, s *State) {
 			})
 			if len(ep.Shownotes) > 0 {
 				layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
-					markdown.Markdown(c, shownotesText(ep.Shownotes), markdown.MarkdownProps{})
+					markdown.Markdown(c, s.Shownotes(ep), markdown.MarkdownProps{})
 				}).Height(260)
 			}
 		}) {
@@ -62,17 +63,19 @@ func modalHost(c *ui.Context, s *State) {
 		}
 	case ModalProfile:
 		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 480, Title: "用户主页"}, func() {
-			user := s.CurrentUser()
-			if user.UID != "" && user.UID != uid {
-				user, _ = s.client.GetProfile(uid)
-			}
-			userProfileContent(c, s, user)
+			userProfileContent(c, s, uid)
 		})
 	case ModalPodcast:
 		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 520, Title: "节目详情"}, func() {
 			pod, eps, _, _ := s.PodcastView()
 			if pod.PID != pid {
+				// The drawer may open for a podcast other than the page
+				// behind it; load both its detail and its own episodes.
 				pod, _ = s.client.PodcastDetail(pid)
+				eps = nil
+				if list, err := s.client.EpisodeList(pid, "desc", nil); err == nil {
+					_ = json.Unmarshal(list.Data, &eps)
+				}
 			}
 			podcastContent(c, s, pod, eps)
 		})
@@ -164,19 +167,20 @@ func modalHost(c *ui.Context, s *State) {
 			s.CloseModal()
 		}
 	case ModalProxy:
-		enabled, ip, port := s.Proxy()
 		if feedback.Modal(c, &open, feedback.ModalProps{Title: "HTTP 代理", Width: 480, OkText: "保存"}, func() {
 			ui.Column(c).Gap(12).Children(func() {
-				choice.Switch(c, &enabled, choice.SwitchProps{}).Label("启用代理")
-				field.Input(c, &ip, field.InputProps{Placeholder: "IP 地址，如 127.0.0.1"})
-				field.Input(c, &port, field.InputProps{Placeholder: "端口，如 7890"})
+				// Bind the persistent fields: a per-frame local would reset the
+				// switch and the text inputs as soon as they changed.
+				choice.Switch(c, &s.proxyEnabled, choice.SwitchProps{}).Label("启用代理")
+				field.Input(c, &s.proxyIP, field.InputProps{Placeholder: "IP 地址，如 127.0.0.1"})
+				field.Input(c, &s.proxyPort, field.InputProps{Placeholder: "端口，如 7890"})
 				if action.Button(c, "测试连接", action.ButtonProps{}).Clicked() {
-					s.SetProxy(enabled, ip, port)
+					s.SetProxy(s.proxyEnabled, s.proxyIP, s.proxyPort)
 					s.TestProxy()
 				}
 			})
 		}) {
-			s.SetProxy(enabled, ip, port)
+			s.SetProxy(s.proxyEnabled, s.proxyIP, s.proxyPort)
 			s.CloseModal()
 		}
 	case ModalBlocked:
@@ -220,22 +224,26 @@ func stat(c *ui.Context, labelText, value string) {
 	})
 }
 
-func userProfileContent(c *ui.Context, s *State, user api.User) {
-	if user.UID == "" {
+func userProfileContent(c *ui.Context, s *State, uid string) {
+	user, stats, played, _, _, _ := s.ProfileView()
+	if user.UID == "" || user.UID != uid {
 		feedback.Spin(c, feedback.SpinProps{}, nil)
 		return
 	}
 	ui.Column(c).Padding(16).Gap(14).Children(func() {
 		ui.Row(c).Gap(16).Children(func() {
 			if user.Avatar.Picture.PicURL != "" {
-				cover(c, "profile-avatar", user.Avatar.Picture.PicURL, 80)
+				roundCover(c, "profile-avatar", user.Avatar.Picture.PicURL, 80)
 			}
 			ui.Column(c).Grow(1).Gap(4).Children(func() {
 				display.Text(c, user.Nickname, display.TextProps{Strong: true}).FontSize(21)
 				if user.Bio != "" {
 					display.Text(c, user.Bio, display.TextProps{Type: display.TextSecondary}).LineHeight(1.5)
 				}
-				label(c, user.IPLoc, true)
+				label(c, fmt.Sprintf("关注 %d · 粉丝 %d · 订阅 %d", stats.FollowingCount, stats.FollowerCount, stats.SubscriptionCount), true)
+				if user.IPLoc != "" {
+					label(c, "IP 属地 "+user.IPLoc, true)
+				}
 			})
 		})
 		follow := "关注"
@@ -247,17 +255,18 @@ func userProfileContent(c *ui.Context, s *State, user api.User) {
 			if follow == "已关注" {
 				relation = "STRANGE"
 			}
-			uid := user.UID
 			s.goDo(func() { _ = s.client.RelationUpdate(uid, relation) })
+			s.LoadProfile(uid)
 		}
 		if action.Button(c, "拉黑", action.ButtonProps{}).Clicked() {
-			uid := user.UID
 			s.AskConfirm("拉黑用户", "确定要将该用户加入小黑屋吗？", func() {
 				s.goDo(func() { _ = s.client.BlockedCreate(uid) })
 			})
 		}
-		played := s.Played()
 		sectionHeader(c, "最近听过", "", nil)
+		if len(played) == 0 {
+			label(c, "暂无收听记录", true)
+		}
 		for i, ep := range played {
 			episodeRow(c, s, fmt.Sprintf("mp-%s-%d", ep.EID, i), ep, true, true)
 		}
@@ -275,13 +284,17 @@ func podcastContent(c *ui.Context, s *State, pod api.Podcast, eps []api.Episode)
 			ui.Column(c).Grow(1).Gap(6).Children(func() {
 				display.Text(c, pod.Title, display.TextProps{Strong: true}).FontSize(20)
 				label(c, fmt.Sprintf("%d 期 · %s 订阅", pod.EpisodeCount, formatCount(pod.SubscriptionCount)), true)
-				if action.Button(c, "订阅", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+				subText := "订阅"
+				if strings.Contains(pod.SubscriptionStatus, "SUBSCRIBED") {
+					subText = "已订阅"
+				}
+				if action.Button(c, subText, action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
 					s.ToggleSubscribe(pod)
 				}
 			})
 		})
 		if pod.Description != "" {
-			markdown.Markdown(c, pod.Description, markdown.MarkdownProps{})
+			markdown.Markdown(c, htmlToText(pod.Description), markdown.MarkdownProps{})
 		}
 		sectionHeader(c, "最新单集", "", nil)
 		for i, ep := range eps {

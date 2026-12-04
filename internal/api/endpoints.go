@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -40,8 +42,15 @@ type List struct {
 
 func (c *Client) Profile() (User, error) {
 	var u User
-	err := c.Call("profile", map[string]any{}, &u)
-	return u, err
+	if err := c.Call("profile", map[string]any{}, &u); err != nil {
+		return u, err
+	}
+	// An empty UID means the response shape changed; reporting it keeps a
+	// half-parsed profile from being treated as a finished login.
+	if u.UID == "" {
+		return u, errors.New("个人资料响应缺少用户信息")
+	}
+	return u, nil
 }
 
 func (c *Client) GetProfile(uid string) (User, error) {
@@ -108,6 +117,13 @@ func (c *Client) OwnedPodcasts(uid string) ([]Podcast, error) {
 }
 
 func (c *Client) EpisodeList(pid, order string, loadMoreKey any) (List, error) {
+	// Xiaoyuzhou's episode list only accepts the lowercase "desc" and "asc";
+	// anything else is rejected with a 400, which used to leave every podcast
+	// page showing "暂无单集".
+	order = strings.ToLower(strings.TrimSpace(order))
+	if order != "asc" {
+		order = "desc"
+	}
 	payload := map[string]any{"pid": pid, "order": order}
 	if loadMoreKey != nil {
 		payload["loadMoreKey"] = loadMoreKey

@@ -37,6 +37,19 @@ func NewClient() *Client {
 	return &Client{http: &http.Client{Timeout: 20 * time.Second}}
 }
 
+// Ready reports whether the in-process business service is listening. The
+// service starts in a goroutine, so the first launch of a session has to wait
+// for it instead of treating a cold port as an invalid login.
+func (c *Client) Ready() bool {
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	resp, err := client.Get(serviceBase + "/ping")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode < 500
+}
+
 func Token() string { return viper.GetString(accessTokenKey) }
 
 func SetTokens(access, refresh string) error {
@@ -83,6 +96,13 @@ func (c *Client) Call(path string, payload any, out any) error {
 		*e = append((*e)[:0], body...)
 		return nil
 	}
+	// The in-process service wraps the upstream body in `data`, and most
+	// upstream payloads carry another `data` field (profile, podcast detail,
+	// episode detail, user stats…). List keeps that field in its own struct,
+	// so only other shapes need the extra unwrap.
+	if _, ok := out.(*List); !ok {
+		body = unwrapData(body)
+	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return err
 	}
@@ -90,6 +110,24 @@ func (c *Client) Call(path string, payload any, out any) error {
 		list.normalize()
 	}
 	return nil
+}
+
+// unwrapData returns the `data` field of a JSON object when it has one, as
+// the upstream API nests nearly every payload under it.
+func unwrapData(body json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return body
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) != nil {
+		return body
+	}
+	inner, ok := fields["data"]
+	if !ok || len(bytes.TrimSpace(inner)) == 0 {
+		return body
+	}
+	return inner
 }
 
 // Raw returns the `data` field of a business endpoint response.
@@ -310,9 +348,18 @@ func (c *Client) qrcode(action string, payload any) (qrEnvelope, error) {
 		_ = json.Unmarshal(raw, &env)
 	}
 	if resp.StatusCode >= 400 {
-		return qrEnvelope{}, fmt.Errorf("扫码接口返回 %d", resp.StatusCode)
+		return qrEnvelope{}, &HTTPStatusError{Code: resp.StatusCode}
 	}
 	return qrEnvelope{Envelope: env, Header: resp.Header, Raw: append(json.RawMessage(nil), raw...)}, nil
+}
+
+// HTTPStatusError reports a non-2xx response from a direct upstream call.
+// The QR endpoints answer 400 once a code expired or was already used, which
+// callers must tell apart from a transient network failure.
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("扫码接口返回 %d", e.Code)
 }
 
 // SendCode sends an SMS verification code.
@@ -327,11 +374,21 @@ func (c *Client) SendCode(phone, areaCode string) error {
 
 // LoginWithCode exchanges a verification code for tokens and the user profile.
 func (c *Client) LoginWithCode(phone, code, areaCode string) (User, error) {
-	payload := map[string]string{"mobilePhoneNumber": phone, "verifyCode": code}
-	if areaCode != "" {
-		payload["areaCode"] = areaCode
+	if areaCode == "" {
+		areaCode = "+86"
 	}
-	env, err := c.postEnvelope("login", payload)
+	// The code is requested from the web endpoint, so exchange it there too.
+	// A business rejection is final; only transport trouble falls back to the
+	// app endpoint, so a one-time code is never submitted twice.
+	if user, err, final := loginWebSMS(phone, code, areaCode); err == nil && user.UID != "" {
+		return user, nil
+	} else if final {
+		return User{}, err
+	}
+
+	env, err := c.postEnvelope("login", map[string]string{
+		"mobilePhoneNumber": phone, "verifyCode": code, "areaCode": areaCode,
+	})
 	if err != nil {
 		return User{}, err
 	}
@@ -345,10 +402,85 @@ func (c *Client) LoginWithCode(phone, code, areaCode string) (User, error) {
 	if data.RefreshToken != "" {
 		refresh = data.RefreshToken
 	}
+	if access == "" || refresh == "" {
+		return User{}, errors.New("登录响应缺少 token")
+	}
 	if err := SetTokens(access, refresh); err != nil {
 		return User{}, err
 	}
 	return data.Data, nil
+}
+
+// loginWebSMS completes the same flow as the account website. The web client
+// receives its tokens as cookies, which is also what the embedded login reads.
+func loginWebSMS(phone, code, area string) (User, error, bool) {
+	body, _ := json.Marshal(map[string]string{
+		"mobilePhoneNumber": phone,
+		"areaCode":          area,
+		"verifyCode":        code,
+	})
+	req, err := http.NewRequest(http.MethodPost, webAPIBase+"/v1/auth/login-with-sms", bytes.NewReader(body))
+	if err != nil {
+		return User{}, err, false
+	}
+	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Origin", accountsURL)
+	req.Header.Set("Referer", accountsURL)
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("x-jike-allow-app-token-in-cookie", "true")
+	resp, err := appHTTP.Do(req)
+	if err != nil {
+		return User{}, err, false
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+
+	access := resp.Header.Get("x-jike-access-token")
+	refresh := resp.Header.Get("x-jike-refresh-token")
+	for _, ck := range resp.Cookies() {
+		switch strings.ToLower(ck.Name) {
+		case "x-jike-access-token":
+			access = ck.Value
+		case "x-jike-refresh-token":
+			refresh = ck.Value
+		}
+	}
+	var payload struct {
+		Code  int    `json:"code"`
+		Toast string `json:"toast"`
+		Msg   string `json:"message"`
+		Data  struct {
+			User         User   `json:"user"`
+			AccessToken  string `json:"x-jike-access-token"`
+			RefreshToken string `json:"x-jike-refresh-token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	if payload.Data.AccessToken != "" {
+		access = payload.Data.AccessToken
+	}
+	if payload.Data.RefreshToken != "" {
+		refresh = payload.Data.RefreshToken
+	}
+	if resp.StatusCode >= 400 || payload.Code != 0 {
+		msg := payload.Toast
+		if msg == "" {
+			msg = payload.Msg
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("登录失败（HTTP %d）", resp.StatusCode)
+		}
+		// 5xx is worth retrying through the app endpoint; 4xx is final.
+		return User{}, errors.New(msg), resp.StatusCode < 500
+	}
+	if access == "" {
+		return User{}, errors.New("网页登录响应缺少 token"), false
+	}
+	if err := SetTokens(access, refresh); err != nil {
+		return User{}, err, true
+	}
+	return payload.Data.User, nil, true
 }
 
 // Logout clears the saved session and cached profile.

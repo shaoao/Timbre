@@ -23,7 +23,6 @@ import (
 
 func homePage(c *ui.Context, s *State) {
 	home := s.Home()
-	pageHeading(c, "发现", "为你精选的播客与单集")
 	if home.Loading && len(home.Popular) == 0 {
 		feedback.Spin(c, feedback.SpinProps{Size: theme.Large}, nil)
 		return
@@ -31,27 +30,27 @@ func homePage(c *ui.Context, s *State) {
 
 	if len(home.Popular) > 0 {
 		sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
-		ui.ScrollHorizontal(c).Height(150).Children(func() {
+		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.Popular {
-					episodeRow(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, true, true)
+					episodeCard(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, 330)
 				}
 			})
 		})
 	}
 	if len(home.EditorPicks) > 0 {
 		sectionHeader(c, "编辑精选", "", nil)
-		ui.ScrollHorizontal(c).Height(150).Children(func() {
+		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.EditorPicks {
-					episodeRow(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, true, true)
+					episodeCard(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, 330)
 				}
 			})
 		})
 	}
 	if len(home.Recommended) > 0 {
 		sectionHeader(c, "精选节目", "", nil)
-		ui.ScrollHorizontal(c).Height(180).Children(func() {
+		ui.ScrollHorizontal(c).Height(188).Children(func() {
 			ui.Row(c).Gap(12).Children(func() {
 				for i, pod := range home.Recommended {
 					podcastCard(c, s, fmt.Sprintf("rec-%s-%d", pod.PID, i), pod, 112)
@@ -61,21 +60,21 @@ func homePage(c *ui.Context, s *State) {
 	}
 	if len(home.Likes) > 0 {
 		sectionHeader(c, "TA 们的喜欢", "", nil)
-		ui.ScrollHorizontal(c).Height(150).Children(func() {
+		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, pick := range home.Likes {
 					ep := pick.Episode
-					episodeRow(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, true, true)
+					episodeCard(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, 330)
 				}
 			})
 		})
 	}
 	if len(home.NewPodcasts) > 0 {
 		sectionHeader(c, "TA 们开始创作新播客", "", nil)
-		ui.ScrollHorizontal(c).Height(150).Children(func() {
+		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.NewPodcasts {
-					episodeRow(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, true, true)
+					episodeCard(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, 330)
 				}
 			})
 		})
@@ -110,9 +109,11 @@ func searchPage(c *ui.Context, s *State) {
 			if len(data.Podcasts) == 0 {
 				emptyState(c, "没有找到节目", "换个关键词试试")
 			}
-			for i, pod := range data.Podcasts {
-				podcastCard(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod, 80)
-			}
+			layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 8}).Children(func() {
+				for i, pod := range data.Podcasts {
+					podcastCard(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod, 104)
+				}
+			})
 		case 1:
 			if len(data.Episodes) == 0 {
 				emptyState(c, "没有找到单集", "换个关键词试试")
@@ -180,7 +181,7 @@ func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
 	card.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if cm.Author.Avatar.Picture.PicURL != "" {
-				cover(c, "avatar", cm.Author.Avatar.Picture.PicURL, 28)
+				roundCover(c, fmt.Sprintf("%v-avatar", key), cm.Author.Avatar.Picture.PicURL, 28)
 			}
 			display.Text(c, cm.Author.Nickname, display.TextProps{Strong: true}).FontSize(13)
 			if cm.Pinned {
@@ -195,7 +196,11 @@ func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
 			label(c, "来自："+cm.Episode.Title, true)
 		}
 		ui.Row(c).Gap(8).Children(func() {
-			if action.Button(c, fmt.Sprintf("赞 %d", cm.LikeCount), action.ButtonProps{Size: theme.Small}).Clicked() {
+			like := fmt.Sprintf("赞 %d", cm.LikeCount)
+			if cm.Liked {
+				like = fmt.Sprintf("已赞 %d", cm.LikeCount)
+			}
+			if action.Button(c, like, action.ButtonProps{Size: theme.Small}).Clicked() {
 				s.LikeComment(cm)
 			}
 			if action.Button(c, "回复", action.ButtonProps{Size: theme.Small}).Clicked() {
@@ -211,13 +216,15 @@ func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
 					s.player.Play()
 				})
 			}
-			if action.Button(c, "取消收藏", action.ButtonProps{Size: theme.Small}).Clicked() {
-				s.goDo(func() {
-					if err := s.client.CommentCollectRemove(cm.ID); err != nil {
-						s.Say("操作失败：" + err.Error())
-					}
+			collect := "收藏"
+			if cm.Collected {
+				collect = "取消收藏"
+			}
+			if action.Button(c, collect, action.ButtonProps{Size: theme.Small}).Clicked() {
+				s.ToggleCollectComment(cm)
+				if s.Route() == RouteFavorites {
 					s.LoadFavorites()
-				})
+				}
 			}
 		})
 	})
@@ -263,80 +270,198 @@ func podcastPage(c *ui.Context, s *State) {
 	nav.Tabs(c, &s.podcastTab, nav.TabsProps{Items: []nav.TabItem{
 		{Label: "单集"}, {Label: "节目详情"}, {Label: "相关节目"},
 	}}, func(i int) {
-		switch i {
-		case 0:
-			if len(eps) == 0 {
-				emptyState(c, "暂无单集", "")
-				return
+		ui.Column(c).Key(fmt.Sprintf("podcast-tab-%d", i)).FillWidth().Gap(10).Transition(pageFade).Children(func() {
+			switch i {
+			case 0:
+				if len(eps) == 0 {
+					emptyState(c, "暂无单集", "")
+					break
+				}
+				for i, ep := range eps {
+					episodeRow(c, s, fmt.Sprintf("pe-%s-%d", ep.EID, i), ep, false, false)
+				}
+			case 1:
+				markdown.Markdown(c, htmlToText(pod.Description), markdown.MarkdownProps{})
+				var honors []struct {
+					Title         string `json:"title"`
+					CampaignTitle string `json:"campaignTitle"`
+				}
+				_ = json.Unmarshal(s.honors, &honors)
+				if len(honors) > 0 {
+					sectionHeader(c, "节目荣誉", "", nil)
+					ui.Row(c).Gap(8).Wrap().Children(func() {
+						for _, honor := range honors {
+							display.Tag(c, honor.Title+" · "+honor.CampaignTitle, display.TagProps{Size: theme.Small})
+						}
+					})
+				}
+			case 2:
+				for i, rel := range related {
+					podcastCard(c, s, fmt.Sprintf("rel-%s-%d", rel.PID, i), rel, 96)
+				}
 			}
-			for i, ep := range eps {
-				episodeRow(c, s, fmt.Sprintf("pe-%s-%d", ep.EID, i), ep, false, false)
-			}
-		case 1:
-			markdown.Markdown(c, pod.Description, markdown.MarkdownProps{})
-			var honors []struct {
-				Title         string `json:"title"`
-				CampaignTitle string `json:"campaignTitle"`
-			}
-			_ = json.Unmarshal(s.honors, &honors)
-			if len(honors) > 0 {
-				sectionHeader(c, "节目荣誉", "", nil)
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					for _, honor := range honors {
-						display.Tag(c, honor.Title+" · "+honor.CampaignTitle, display.TagProps{Size: theme.Small})
-					}
-				})
-			}
-		case 2:
-			for i, rel := range related {
-				podcastCard(c, s, fmt.Sprintf("rel-%s-%d", rel.PID, i), rel, 96)
-			}
-		}
+		})
 	})
 }
 
 func profilePage(c *ui.Context, s *State) {
-	user := s.CurrentUser()
-	stats := s.Stats()
-	ui.Row(c).Gap(20).Padding(0, 0, 16, 0).Children(func() {
-		if user.Avatar.Picture.PicURL != "" {
-			cover(c, "me", user.Avatar.Picture.PicURL, 96)
-		} else {
-			display.Avatar(c, user.Nickname, display.AvatarProps{Size: 96})
-		}
-		ui.Column(c).Grow(1).Gap(6).Children(func() {
-			display.Text(c, user.Nickname, display.TextProps{Strong: true}).FontSize(23)
-			if user.Bio != "" {
-				display.Text(c, user.Bio, display.TextProps{Type: display.TextSecondary}).LineHeight(1.5)
-			}
-			label(c, fmt.Sprintf("关注 %d · 粉丝 %d · 订阅 %d", stats.FollowingCount, stats.FollowerCount, stats.SubscriptionCount), true)
-			ui.Row(c).Gap(8).Children(func() {
-				if action.Button(c, "收听里程", action.ButtonProps{}).Clicked() {
-					s.OpenMileage()
-				}
-				if action.Button(c, "贴纸库", action.ButtonProps{}).Clicked() {
-					s.OpenStickers(user.UID)
-				}
-				if action.Button(c, "关注", action.ButtonProps{}).Clicked() {
-					s.LoadFollow("following", user.UID)
-				}
-				if action.Button(c, "粉丝", action.ButtonProps{}).Clicked() {
-					s.LoadFollow("follower", user.UID)
-				}
-				if action.Button(c, "退出登录", action.ButtonProps{Size: theme.Small}).Clicked() {
-					s.AskConfirm("退出登录", "确定要退出当前账号吗？", s.Logout)
+	user, stats, played, pods, picks, tab := s.ProfileView()
+	if user.UID == "" {
+		feedback.Spin(c, feedback.SpinProps{}, nil)
+		return
+	}
+	tk := theme.TokensOf(c)
+	self := s.CurrentUser().UID == user.UID
+
+	// Hero card: warm brand wash, avatar, identity and the four counters.
+	hero := ui.Column(c).FillWidth().Radius(20).Padding(22).Gap(16).
+		Border(1, tk.Border).Transition(pageFade)
+	hero.Background(tk.BgContainerSecondary)
+	hero.Children(func() {
+		ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Shrink(0).Radius(20).Shadow(0, 12, 32, -4, ui.RGBA(0, 0, 0, 0.32)).Children(func() {
+				if user.Avatar.Picture.PicURL != "" {
+					roundCover(c, "me", user.Avatar.Picture.PicURL, 96)
+				} else {
+					display.Avatar(c, user.Nickname, display.AvatarProps{Size: 96})
 				}
 			})
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					display.Text(c, user.Nickname, display.TextProps{Strong: true}).FontSize(26)
+					if user.IPLoc != "" {
+						label(c, "IP 属地 "+user.IPLoc, true)
+					}
+				})
+				if user.Bio != "" {
+					display.Text(c, user.Bio, display.TextProps{Type: display.TextSecondary}).LineHeight(1.55).FontSize(13)
+				} else if self {
+					label(c, "还没有填写简介", true)
+				}
+				ui.Row(c).Gap(8).Padding(0, 8, 0, 0).Children(func() {
+					if self {
+						if action.Button(c, "退出登录", action.ButtonProps{Size: theme.Small}).Clicked() {
+							s.AskConfirm("退出登录", "确定要退出当前账号吗？", s.Logout)
+						}
+					} else {
+						follow := "关注"
+						if user.Relation == "FOLLOWING" {
+							follow = "已关注"
+						}
+						if action.Button(c, follow, action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+							mode := "FOLLOWING"
+							if follow == "已关注" {
+								mode = "STRANGE"
+							}
+							uid := user.UID
+							s.goDo(func() { _ = s.client.RelationUpdate(uid, mode) })
+							s.LoadProfile(uid)
+						}
+					}
+					if action.Button(c, "贴纸库", action.ButtonProps{Size: theme.Small}).Clicked() {
+						s.OpenStickers(user.UID)
+					}
+					if self && action.Button(c, "收听里程", action.ButtonProps{Size: theme.Small}).Clicked() {
+						s.OpenMileage()
+					}
+				})
+			})
+		})
+		ui.Row(c).Gap(10).Wrap().Children(func() {
+			statPill(c, "关注", formatCount(stats.FollowingCount), func() { s.LoadFollow("following", user.UID) })
+			statPill(c, "粉丝", formatCount(stats.FollowerCount), func() { s.LoadFollow("follower", user.UID) })
+			statPill(c, "订阅", formatCount(stats.SubscriptionCount), nil)
+			statPill(c, "收听时长", formatListening(stats.TotalPlayedSeconds), nil)
 		})
 	})
-	sectionHeader(c, "最近听过", "全部", func() { s.LoadPlayed(user.UID) })
-	played := s.Played()
-	if len(played) == 0 {
-		label(c, "暂无收听记录", true)
-	} else {
-		for i, ep := range played {
-			episodeRow(c, s, fmt.Sprintf("pl-%s-%d", ep.EID, i), ep, true, true)
+
+	nav.Tabs(c, &tab, nav.TabsProps{Items: []nav.TabItem{
+		{Label: fmt.Sprintf("最近听过 %d", len(played))},
+		{Label: fmt.Sprintf("TA 的播客 %d", len(pods))},
+		{Label: fmt.Sprintf("TA 的喜欢 %d", len(picks))},
+	}}, func(i int) {
+		s.SetProfileTab(i)
+		ui.Column(c).Key(fmt.Sprintf("profile-tab-%d", i)).FillWidth().Gap(10).Transition(pageFade).Children(func() {
+			switch i {
+			case 0:
+				if len(played) == 0 {
+					emptyState(c, "暂无收听记录", "开始收听后会出现在这里")
+					break
+				}
+				for i, ep := range played {
+					episodeRow(c, s, fmt.Sprintf("pl-%s-%d", ep.EID, i), ep, true, true)
+				}
+			case 1:
+				if len(pods) == 0 {
+					emptyState(c, "还没有创建播客", "")
+					break
+				}
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 180, MaxColumns: 6}).Children(func() {
+					for i, pod := range pods {
+						podcastCard(c, s, fmt.Sprintf("op-%s-%d", pod.PID, i), pod, 116)
+					}
+				})
+			case 2:
+				if len(picks) == 0 {
+					emptyState(c, "还没有喜欢的内容", "")
+					break
+				}
+				for i, pick := range picks {
+					pickRow(c, s, fmt.Sprintf("pick-%s-%d", pick.ID, i), pick)
+				}
+			}
+		})
+	})
+}
+
+func formatListening(seconds int) string {
+	if seconds <= 0 {
+		return "0 分"
+	}
+	hours, minutes := seconds/3600, (seconds%3600)/60
+	if hours > 0 {
+		return fmt.Sprintf("%d 时 %d 分", hours, minutes)
+	}
+	return fmt.Sprintf("%d 分", minutes)
+}
+
+func statPill(c *ui.Context, title, value string, onClick func()) {
+	tk := theme.TokensOf(c)
+	box := ui.ButtonBase(c.Key("stat-"+title)).Padding(12, 16).Radius(14).
+		Background(tk.FillQuaternary).Border(1, tk.Border).Column().Gap(2).AlignItems(ui.Start)
+	if onClick != nil {
+		box.Cursor(ui.CursorPointer)
+		if box.Clicked() {
+			onClick()
 		}
+	}
+	if value == "" {
+		value = "0"
+	}
+	box.Children(func() {
+		display.Text(c, value, display.TextProps{Strong: true}).FontSize(18)
+		label(c, title, true)
+	})
+}
+
+func pickRow(c *ui.Context, s *State, key any, pick api.Pick) {
+	ep := pick.Episode
+	block := layout.Block(c.Key(key), layout.BlockProps{Clickable: true, Variant: layout.BlockOutlined}).FillWidth().Padding(12)
+	block.Children(func() {
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			cover(c, "pick-cover", episodeCoverURL(ep), 56)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+				display.Text(c, ep.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(14)
+				if pick.Story.Text != "" {
+					display.Text(c, pick.Story.Text, display.TextProps{Rows: 2, Type: display.TextSecondary}).FontSize(12).LineHeight(1.4)
+				}
+				label(c, ep.Podcast.Title, true)
+			})
+			iconButton(c, "pick-play", lucide.Play(), "播放", func() { s.PlayEpisode(ep, true, 0) }, false)
+		})
+	})
+	if block.Clicked() {
+		s.OpenEpisode(ep.EID)
 	}
 }
 
@@ -447,7 +572,7 @@ func aboutPage(c *ui.Context, s *State) {
 	ui.Column(c).Gap(14).MaxWidth(680).Children(func() {
 		markdown.Markdown(c, `## Timbre · 独立原生版
 
-Timbre 是一个完全独立维护的第三方小宇宙桌面客户端：纯 Go 实现，没有 WebView、没有 JavaScript，界面由 MyGo 与 Lobe MyGo 在 GPU 上绘制。
+Timbre 是一个完全独立维护的第三方小宇宙桌面客户端：纯 Go 实现，主界面没有 HTML、没有 JavaScript，由 MyGo 与 Lobe MyGo 在 GPU 上绘制；仅在短信登录不可用时，使用系统 WebView 内嵌官方网页版作为备用登录入口。
 
 感谢以下项目提供的参考与基础设施：
 
@@ -477,7 +602,7 @@ func bulletinText(raw json.RawMessage) string {
 	}
 	parts := make([]string, 0, len(arr))
 	for _, b := range arr {
-		parts = append(parts, shortDate(b.CreatedAt)+"  "+b.Content)
+		parts = append(parts, shortDate(b.CreatedAt)+"  "+htmlToText(b.Content))
 	}
 	return strings.Join(parts, "\n\n")
 }

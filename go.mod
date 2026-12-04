@@ -6,7 +6,7 @@ require (
 	github.com/egoist/mygo v0.11.1
 	github.com/lobehub/lobe-mygo v0.0.0-20261204063053-301314e86855
 	github.com/spf13/viper v1.19.0
-	github.com/ultrazg/xyz v1.10.2
+	github.com/ultrazg/xyz v1.10.3
 	golang.org/x/sys v0.48.0
 )
 

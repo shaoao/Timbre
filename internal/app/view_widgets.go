@@ -48,15 +48,25 @@ func sectionHeader(c *ui.Context, title string, actionLabel string, onAction fun
 	_ = tk
 }
 
-func iconButton(c *ui.Context, key any, icon *ui.SVG, title string, onClick func(), active bool) {
+func iconButton(c *ui.Context, key any, icon *ui.SVG, title string, onClick func(), active bool, disabled ...bool) {
 	p := action.ActionIconProps{Size: theme.Small, Title: title, Active: active}
-	if action.ActionIcon(c.Key(key), icon, p).Clicked() && onClick != nil {
+	b := action.ActionIcon(c.Key(key), icon, p)
+	if len(disabled) > 0 && disabled[0] {
+		b.Disabled(true)
+		return
+	}
+	if b.Clicked() && onClick != nil {
 		onClick()
 	}
 }
 
 func cover(c *ui.Context, key any, url string, size float32) ui.Element {
 	return netimage.Image(c.Key(key), url).Size(size, size).Radius(8)
+}
+
+// roundCover is the avatar variant, clipped to a circle like the reference.
+func roundCover(c *ui.Context, key any, url string, size float32) ui.Element {
+	return netimage.Image(c.Key(key), url).Size(size, size).Radius(size / 2)
 }
 
 func formatDuration(seconds float64) string {
@@ -96,49 +106,76 @@ func episodeCoverURL(ep api.Episode) string {
 	return ep.Podcast.Image.PicURL
 }
 
+func episodeMeta(ep api.Episode) string {
+	meta := make([]string, 0, 3)
+	if ep.Duration > 0 {
+		meta = append(meta, formatDuration(float64(ep.Duration)))
+	}
+	if ep.CommentCount > 0 {
+		meta = append(meta, formatCount(ep.CommentCount)+" 评论")
+	}
+	if ep.PayType == "PAY_EPISODE" {
+		meta = append(meta, "付费")
+	}
+	return strings.Join(meta, " · ")
+}
+
+// episodeRow is the full-width row used by vertical lists.
 func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bool, compact bool) {
-	tk := theme.TokensOf(c)
 	coverSize := float32(64)
+	height := float32(84)
 	if compact {
 		coverSize = 52
+		height = 72
 	}
-	row := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).Width(-1).Padding(8).Gap(12)
+	row := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Height(height).Padding(8, 10)
 	row.Children(func() {
-		cover(c, "cover", episodeCoverURL(ep), coverSize)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-			display.Text(c, ep.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(14)
-			if showPodcast && ep.Podcast.Title != "" {
-				label(c, ep.Podcast.Title, true)
-			}
-			meta := make([]string, 0, 3)
-			if ep.Duration > 0 {
-				meta = append(meta, formatDuration(float64(ep.Duration)))
-			}
-			if ep.CommentCount > 0 {
-				meta = append(meta, formatCount(ep.CommentCount)+" 评论")
-			}
-			if ep.PayType == "PAY_EPISODE" {
-				meta = append(meta, "付费")
-			}
-			if len(meta) > 0 {
-				label(c, strings.Join(meta, " · "), true)
-			}
-		})
-		ui.Row(c).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
-			if ep.IsFavorited {
-				iconButton(c, "fav", lucide.Heart(), "取消收藏", func() { s.ToggleFavorite(ep) }, true)
-			} else {
-				iconButton(c, "fav", lucide.Heart(), "收藏", func() { s.ToggleFavorite(ep) }, false)
-			}
-			iconButton(c, "add", lucide.ListMusic(), "加入播放列表", func() { s.AddToPlaylist(ep) }, false)
-			iconButton(c, "detail", lucide.Info(), "单集详情", func() { s.OpenEpisode(ep.EID) }, false)
-			iconButton(c, "play", lucide.Play(), "播放", func() { s.PlayEpisode(ep, true, 0) }, false)
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			cover(c, "cover", episodeCoverURL(ep), coverSize)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
+				display.Text(c, ep.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(14)
+				if showPodcast && ep.Podcast.Title != "" {
+					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
+				}
+				if meta := episodeMeta(ep); meta != "" {
+					label(c, meta, true)
+				}
+			})
+			ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
+				iconButton(c, "fav", lucide.Heart(), "收藏", func() { s.ToggleFavorite(ep) }, ep.IsFavorited)
+				iconButton(c, "add", lucide.ListMusic(), "加入播放列表", func() { s.AddToPlaylist(ep) }, false)
+				iconButton(c, "detail", lucide.Info(), "单集详情", func() { s.OpenEpisode(ep.EID) }, false)
+				iconButton(c, "play", lucide.Play(), "播放", func() { s.PlayEpisode(ep, true, 0) }, false)
+			})
 		})
 	})
 	if row.Clicked() {
 		s.OpenEpisode(ep.EID)
 	}
-	_ = tk
+}
+
+// episodeCard is the fixed-width card used by the horizontal shelves on the
+// home page. A full-width row inside a horizontal scroll has no width to
+// fill, which used to squeeze the title into a vertical strip.
+func episodeCard(c *ui.Context, s *State, key any, ep api.Episode, width float32) {
+	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).Width(width).Height(96).Shrink(0).Padding(10)
+	card.Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			cover(c, "cover", episodeCoverURL(ep), 56)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
+				display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(13).LineHeight(1.25)
+				if ep.Podcast.Title != "" {
+					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
+				}
+				if meta := episodeMeta(ep); meta != "" {
+					label(c, meta, true)
+				}
+			})
+		})
+	})
+	if card.Clicked() {
+		s.OpenEpisode(ep.EID)
+	}
 }
 
 func podcastCard(c *ui.Context, s *State, key any, pod api.Podcast, size float32) {
@@ -156,28 +193,28 @@ func podcastCard(c *ui.Context, s *State, key any, pod api.Podcast, size float32
 }
 
 func userRow(c *ui.Context, s *State, key any, user api.User, relation string) {
-	tk := theme.TokensOf(c)
-	row := ui.Row(c.Key(key)).Padding(8, 4).Gap(10).AlignItems(ui.Center).Children(func() {
-		if user.Avatar.Picture.PicURL != "" {
-			cover(c, "avatar", user.Avatar.Picture.PicURL, 36)
-		} else {
-			display.Avatar(c, user.Nickname, display.AvatarProps{Size: 36})
-		}
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			display.Text(c, user.Nickname, display.TextProps{Strong: true}).FontSize(14)
-			if user.Bio != "" {
-				display.Text(c, user.Bio, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
+	row := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Padding(8, 4)
+	row.Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			if user.Avatar.Picture.PicURL != "" {
+				roundCover(c, fmt.Sprintf("%v-avatar", key), user.Avatar.Picture.PicURL, 36)
+			} else {
+				display.Avatar(c, user.Nickname, display.AvatarProps{Size: 36})
+			}
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				display.Text(c, user.Nickname, display.TextProps{Strong: true}).FontSize(14)
+				if user.Bio != "" {
+					display.Text(c, user.Bio, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
+				}
+			})
+			if relation != "" {
+				label(c, relation, true)
 			}
 		})
-		if relation != "" {
-			label(c, relation, true)
-		}
-		if action.Button(c, "主页", action.ButtonProps{Size: theme.Small}).Clicked() {
-			s.OpenProfile(user.UID)
-		}
 	})
-	_ = row
-	_ = tk
+	if row.Clicked() {
+		s.OpenProfile(user.UID)
+	}
 }
 
 func emptyState(c *ui.Context, title, description string) {
