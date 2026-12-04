@@ -20,6 +20,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/motion"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"github.com/shaoao/timbre/internal/api"
 	"github.com/shaoao/timbre/internal/player"
@@ -177,8 +178,12 @@ func speedLabel(v float64) string {
 	return text + "x"
 }
 
-// speedMenu is the narrow, fade-in rate picker from the reference player.
+// speedMenu is the narrow, fade-in rate picker above the player bar.
 func speedMenu(c *ui.Context, s *State, accent ui.Color) {
+	speedMenuWith(c, s, accent, overlay.Top)
+}
+
+func speedMenuWith(c *ui.Context, s *State, accent ui.Color, placement overlay.Placement) {
 	tk := theme.TokensOf(c)
 	rate := s.player.Rate()
 	anchor := ui.ButtonBase(c.Key("b-speed")).Height(28).PaddingX(9).Radius(8).
@@ -194,8 +199,13 @@ func speedMenu(c *ui.Context, s *State, accent ui.Color) {
 	}
 	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
 		panel.Width(96).Padding(6).Radius(12).Background(tk.BgElevated).Border(1, tk.Border).
-			AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0).AttachedOrigin().
-			Transition(motion.Toward(motion.Popup(), motion.Top))
+			Transition(motion.Toward(motion.Popup(), placementSide(placement)))
+		if placement == overlay.Bottom {
+			panel.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).Margin(8, 0, 0, 0)
+		} else {
+			panel.AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0)
+		}
+		panel.AttachedOrigin()
 		tk.Elevate(panel, theme.BoxShadowSecondary)
 		panel.Children(func() {
 			ui.Column(c).Gap(1).Children(func() {
@@ -222,6 +232,13 @@ func speedMenu(c *ui.Context, s *State, accent ui.Color) {
 		})
 	})
 	s.speedOpen = open
+}
+
+func placementSide(p overlay.Placement) motion.Side {
+	if p == overlay.Bottom {
+		return motion.Bottom
+	}
+	return motion.Top
 }
 
 // volumeFlyout shows the vertical volume rail while the speaker is hovered.
@@ -365,7 +382,7 @@ func playerTopBar(c *ui.Context, s *State, accent, title, muted ui.Color) {
 		// maximizes it, as on a title bar.
 		ui.Box(c).Width(64).Height(6).Radius(3).Background(title.Alpha(0.28)).DragWindow()
 		ui.Row(c).Grow(1).Basis(0).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-			barIcon(c, "p-speed", lucide.Gauge(), "倍速", 16, title, func() { s.speedOpen = !s.speedOpen })
+			speedMenuWith(c, s, accent, overlay.Bottom)
 			barIcon(c, "p-list", lucide.ListMusic(), "播放列表", 16, title, s.TogglePlaylist)
 			barIcon(c, "p-close", lucide.ChevronDown(), "收起", 20, title, func() { s.SetPlayerExpanded(false) })
 		})
