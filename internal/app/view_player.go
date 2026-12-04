@@ -89,10 +89,6 @@ func playerBar(c *ui.Context, s *State) {
 			})
 
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				pos := s.player.Position()
-				if accentSlider(c, &pos, 0, max(duration, 1), accent, 14, 0).Changed() {
-					s.player.Seek(pos)
-				}
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
 					label(c, formatDuration(s.player.Position()), true)
 					label(c, formatDuration(duration), true)
