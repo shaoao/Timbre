@@ -149,11 +149,11 @@ type State struct {
 	loginTab      int
 	phone         string
 	code          string
-	areaCode      string
 	qrURL         string
 	qrID          string
 	qrStatus      string
 	qrCreating    bool
+	qrPollErrors  int
 	sendCountdown int
 	lastSend      time.Time
 
@@ -1187,7 +1187,7 @@ func (s *State) Logout() {
 		s.mu.Lock()
 		s.loggedIn = false
 		s.user = api.User{}
-		s.qrURL, s.qrID, s.qrStatus = "", "", ""
+		s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = "", "", "", 0
 		s.mu.Unlock()
 		s.setRoute(RouteLogin)
 		s.Say("已退出登录")
@@ -1201,7 +1201,7 @@ func (s *State) SendCode() {
 		return
 	}
 	s.goDo(func() {
-		if err := s.client.SendCode(phone, s.AreaCode()); err != nil {
+		if err := s.client.SendCode(phone, ""); err != nil {
 			s.Say("验证码发送失败：" + err.Error())
 			return
 		}
@@ -1260,7 +1260,7 @@ func (s *State) LoginWithCode() {
 		return
 	}
 	s.goDo(func() {
-		user, err := s.client.LoginWithCode(phone, code, s.AreaCode())
+		user, err := s.client.LoginWithCode(phone, code, "")
 		if err != nil {
 			s.Say("登录失败：" + err.Error())
 			return
@@ -1296,8 +1296,9 @@ func (s *State) StartQRLogin() {
 		url, id, err := s.client.QRCodeCreate()
 		if err != nil || url == "" {
 			s.mu.Lock()
-			s.qrURL, s.qrID, s.qrStatus = "", "", "FAILED"
+			s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = "", "", "FAILED", 0
 			s.mu.Unlock()
+			s.invalidate()
 			if err != nil {
 				s.Say("创建二维码失败：" + err.Error())
 			} else {
@@ -1306,7 +1307,7 @@ func (s *State) StartQRLogin() {
 			return
 		}
 		s.mu.Lock()
-		s.qrURL, s.qrID, s.qrStatus = url, id, "WAITING"
+		s.qrURL, s.qrID, s.qrStatus, s.qrPollErrors = url, id, "WAITING", 0
 		s.mu.Unlock()
 		s.invalidate()
 
@@ -1320,9 +1321,26 @@ func (s *State) StartQRLogin() {
 					return
 				}
 				status, access, refresh, err := s.client.QRCodeLogin(id)
+				if err != nil {
+					s.mu.Lock()
+					s.qrPollErrors++
+					failed := s.qrPollErrors >= 5
+					if failed {
+						s.qrStatus = "FAILED"
+					}
+					s.mu.Unlock()
+					if failed {
+						s.invalidate()
+						s.Say("二维码状态查询失败：" + err.Error())
+						return
+					}
+					continue
+				}
+				status = normalizeQRStatus(status)
 				s.mu.Lock()
 				changed := s.qrStatus != status
 				s.qrStatus = status
+				s.qrPollErrors = 0
 				s.mu.Unlock()
 				if changed {
 					s.invalidate()
@@ -1356,6 +1374,18 @@ func (s *State) StartQRLogin() {
 			}
 		}()
 	})
+}
+
+// normalizeQRStatus folds the upstream spelling "WAITTING" into WAITING.
+func normalizeQRStatus(v string) string {
+	switch v {
+	case "WAITTING", "WAITING":
+		return "WAITING"
+	case "CONFIRMED":
+		return "USED"
+	default:
+		return v
+	}
 }
 
 func (s *State) QRCode() (string, string) {
@@ -1401,17 +1431,6 @@ func (s *State) SetCode(v string) {
 	s.code = v
 	s.mu.Unlock()
 }
-func (s *State) AreaCode() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.areaCode
-}
-func (s *State) SetAreaCode(v string) {
-	s.mu.Lock()
-	s.areaCode = v
-	s.mu.Unlock()
-}
-
 func (s *State) OpenProfile(uid string) {
 	s.mu.Lock()
 	s.modal, s.modalUID = ModalProfile, uid

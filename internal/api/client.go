@@ -216,7 +216,12 @@ func (c *Client) QRCodeCreate() (url, id string, err error) {
 		URL string `json:"url"`
 		ID  string `json:"id"`
 	}
-	_ = json.Unmarshal(env.Data, &data)
+	if err := decodeQRData(env.Raw, &data); err != nil {
+		return "", "", err
+	}
+	if data.URL == "" || data.ID == "" {
+		return "", "", errors.New("扫码服务返回的二维码为空")
+	}
 	return data.URL, data.ID, nil
 }
 
@@ -229,13 +234,41 @@ func (c *Client) QRCodeLogin(id string) (status, access, refresh string, err err
 	var data struct {
 		Status string `json:"status"`
 	}
-	_ = json.Unmarshal(env.Data, &data)
+	if err := decodeQRData(env.Raw, &data); err != nil {
+		return "", "", "", err
+	}
 	return data.Status, env.Header.Get("x-jike-access-token"), env.Header.Get("x-jike-refresh-token"), nil
+}
+
+// decodeQRData accepts both the flat JSON returned by Xiaoyuzhou's web API
+// ({"url":...,"id":...} / {"status":...}) and the enveloped form used by the
+// business service. The web API is flat, which is why parsing only `data`
+// always produced an empty QR code.
+func decodeQRData(raw json.RawMessage, out any) error {
+	if len(raw) == 0 {
+		return errors.New("扫码服务响应为空")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return fmt.Errorf("解析扫码响应失败: %w", err)
+	}
+	if _, ok := fields["url"]; ok {
+		return json.Unmarshal(raw, out)
+	}
+	if _, ok := fields["status"]; ok {
+		return json.Unmarshal(raw, out)
+	}
+	var env Envelope
+	if err := json.Unmarshal(raw, &env); err == nil && len(env.Data) > 0 {
+		return json.Unmarshal(env.Data, out)
+	}
+	return errors.New("扫码响应缺少 url/status/data 字段")
 }
 
 type qrEnvelope struct {
 	Envelope
 	Header http.Header
+	Raw    json.RawMessage
 }
 
 func (c *Client) qrcode(action string, payload any) (qrEnvelope, error) {
@@ -279,7 +312,7 @@ func (c *Client) qrcode(action string, payload any) (qrEnvelope, error) {
 	if resp.StatusCode >= 400 {
 		return qrEnvelope{}, fmt.Errorf("扫码接口返回 %d", resp.StatusCode)
 	}
-	return qrEnvelope{Envelope: env, Header: resp.Header}, nil
+	return qrEnvelope{Envelope: env, Header: resp.Header, Raw: append(json.RawMessage(nil), raw...)}, nil
 }
 
 // SendCode sends an SMS verification code.
