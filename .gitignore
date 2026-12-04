@@ -1,0 +1,21 @@
+# Build output
+horizon-mygo
+horizon-mygo.exe
+*.app
+*.zip
+build/bin
+build/dist
+
+# Local configuration and logs
+config.yaml
+logs/
+*.log
+
+# Editor and OS files
+.DS_Store
+.Thumbs.db
+.idea/
+.vscode/
+
+# Reference clones used during development
+_refs_lobe_mygo/
