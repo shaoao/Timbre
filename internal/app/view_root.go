@@ -181,7 +181,7 @@ func contentCard(c *ui.Context, s *State) {
 		Radius(tk.BorderRadiusLG).Background(tk.BgContainer).Border(1, tk.Border).Clip().Children(func() {
 		// The scroll area must own the remaining height; otherwise its viewport
 		// grows with the content and the wheel has nothing to scroll.
-		layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true, State: &s.contentScroll}, func() {
 			ui.Column(c).Key(pageKey(s)).FillWidth().Padding(22).Gap(16).Transition(pageFade).Children(func() {
 				switch s.Route() {
 				case RouteHome:

@@ -103,6 +103,10 @@ type Episode struct {
 	PlayCount    int             `json:"playCount"`
 	PubDate      string          `json:"pubDate"`
 	Shownotes    json.RawMessage `json:"shownotes"`
+	// TranscriptMediaID identifies the ASR media behind the episode; the
+	// player uses it when probing for a public transcript.
+	TranscriptMediaID   string `json:"transcriptMediaId"`
+	IsTranscriptEnabled bool   `json:"isTranscriptEnabled"`
 }
 
 type Comment struct {

@@ -27,6 +27,13 @@ func applyTheme(c *ui.Context, s *State) {
 
 func secondary(c *ui.Context) *theme.Tokens { return theme.TokensOf(c) }
 
+func boolFloat(v bool) float32 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 func label(c *ui.Context, text string, muted bool) ui.Element {
 	p := display.TextProps{}
 	if muted {

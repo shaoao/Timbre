@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -86,14 +87,32 @@ func modalHost(c *ui.Context, s *State) {
 				emptyState(c, "还没有贴纸", "多听节目就有机会获得")
 				return
 			}
+			tk := theme.TokensOf(c)
 			layout.ScrollArea(c, layout.ScrollAreaProps{}, func() {
 				layout.Grid(c, layout.GridProps{MaxItemWidth: 130, MaxColumns: 3}).Children(func() {
 					for i, sticker := range stickers {
-						ui.Column(c.Key(i)).Gap(6).AlignItems(ui.Center).Children(func() {
+						card := ui.ButtonBase(c.Key(fmt.Sprintf("sticker-%d", i))).Width(124).Padding(6).
+							Column().Gap(6).AlignItems(ui.Center).Radius(14).
+							Cursor(ui.CursorPointer).Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Colors: true, Shadows: true})
+						hover := card.AnimateTo("hover", boolFloat(card.Hovered()), ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+						press := card.AnimateTo("press", boolFloat(card.Pressed()), ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut})
+						lift := 1 + 0.035*hover - 0.045*press
+						card.Scale(lift, lift)
+						if card.Hovered() {
+							card.Background(tk.FillSecondary)
+						}
+						card.Children(func() {
 							cover(c, "sticker", sticker.Image.PicURL, 104)
 							display.Text(c, sticker.Name, display.TextProps{Rows: 1}).FontSize(13)
 							label(c, sticker.Issuer, true)
 						})
+						if card.Clicked() {
+							number := sticker.Number
+							if number != "" {
+								number = " · No." + number
+							}
+							s.Say("贴纸「" + sticker.Name + "」" + number)
+						}
 					}
 				})
 			})

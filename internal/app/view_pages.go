@@ -144,7 +144,24 @@ func greetingHero(c *ui.Context, s *State) {
 		}
 		ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
 			display.Text(c, fmt.Sprintf("%s，%s", greet, name), display.TextProps{Strong: true}).FontSize(20)
-			label(c, "今天想听点什么？在顶部搜索，或从下面的推荐开始。", true)
+			hint := "今天想听点什么？在顶部搜索，或从下面的推荐开始。"
+			if subs := len(s.Subscriptions()); subs > 0 {
+				hint = fmt.Sprintf("你有 %d 个订阅，下面整理了最新的更新和继续收听。", subs)
+			}
+			label(c, hint, true)
+		})
+		ui.Row(c).Shrink(0).Gap(8).Children(func() {
+			if played := s.Played(); len(played) > 0 {
+				if action.Button(c, "继续收听", action.ButtonProps{Variant: action.Primary}).Clicked() {
+					s.PlayEpisode(played[0], true, 0)
+				}
+			}
+			if eps := s.Home().Popular; len(eps) > 0 {
+				if action.Button(c, "随便听听", action.ButtonProps{}).Clicked() {
+					pick := eps[int(time.Now().UnixNano())%len(eps)]
+					s.PlayEpisode(pick, true, 0)
+				}
+			}
 		})
 	})
 }

@@ -117,6 +117,9 @@ type State struct {
 	keyword   string
 	searchTab int
 	searchSeq int
+	// contentScroll keeps the page position and lets the wheel own the
+	// viewport instead of the content stretching it.
+	contentScroll ui.ScrollState
 
 	subscriptions []api.Podcast
 	favEpisodes   []api.Episode
@@ -141,12 +144,29 @@ type State struct {
 	blocked     []api.User
 	followers   []api.User
 
-	comments    []api.Comment
-	commentEID  string
-	replyTo     string
-	liveCount   string
-	commentSort int
-	currentEp   api.Episode
+	comments        []api.Comment
+	commentEID      string
+	commentsLoading bool
+	replyTo         string
+	liveCount       string
+	commentSort     int
+	currentEp       api.Episode
+
+	// Full-screen player state: the right-hand panel can show subtitles, the
+	// episode's comments or its shownotes, and the subtitle list follows the
+	// playhead with a gliding scroll.
+	playerTab         int
+	transcript        []api.TranscriptLine
+	transcriptEID     string
+	transcriptKind    string
+	transcriptLoading bool
+	transcriptIndex   int
+	transcriptScroll  ui.ScrollState
+
+	// Volume flyout in the player bar: hovering the speaker opens it, and it
+	// stays while the pointer is inside the panel.
+	volumeOpen bool
+	volumeHot  bool
 
 	modal        ModalKind
 	modalUID     string
@@ -212,6 +232,7 @@ func NewState(client *api.Client, backend *bridge.App, p *player.Player) *State 
 	}
 	p.OnChange = func() { s.invalidate() }
 	p.OnEnded = func(item player.Item) { s.onEpisodeEnded(item) }
+	accentInvalidate = s.invalidate
 	bridge.EventHandler = s.handleBackendEvent
 	return s
 }
@@ -1067,6 +1088,7 @@ func (s *State) PlayEpisode(ep api.Episode, autoplay bool, startAt float64) {
 		if s.PlayerExpanded() {
 			s.LoadComments(ep.EID)
 			s.LoadLiveCount(ep.EID)
+			s.LoadTranscript(ep)
 		}
 	})
 }
@@ -1292,7 +1314,9 @@ func (s *State) LoadComments(eid string) {
 	s.mu.Lock()
 	s.commentEID = eid
 	s.comments = nil
+	s.commentsLoading = eid != ""
 	s.mu.Unlock()
+	s.invalidate()
 	s.goDo(func() {
 		order := "HOT"
 		s.mu.RLock()
@@ -1303,12 +1327,86 @@ func (s *State) LoadComments(eid string) {
 		list, err := s.client.CommentPrimary(order, eid, "EPISODE", nil)
 		if err != nil {
 			s.Say("加载评论失败：" + err.Error())
+			s.mu.Lock()
+			s.commentsLoading = false
+			s.mu.Unlock()
 			return
 		}
 		var comments []api.Comment
 		_ = json.Unmarshal(list.Data, &comments)
 		s.mu.Lock()
-		s.comments = comments
+		if s.commentEID == eid {
+			s.comments = comments
+			s.commentsLoading = false
+		}
+		s.mu.Unlock()
+	})
+}
+
+func (s *State) CommentsLoading() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.commentsLoading
+}
+
+// PlayerTab is the full-screen player's right panel: 0 subtitles, 1 comments,
+// 2 shownotes.
+func (s *State) PlayerTab() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.playerTab
+}
+
+func (s *State) SetPlayerTab(tab int) {
+	s.mu.Lock()
+	s.playerTab = tab
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// Transcript returns the timed lines, whether they are a real transcript or a
+// shownotes timeline, and whether the load is still running.
+func (s *State) Transcript() ([]api.TranscriptLine, string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]api.TranscriptLine(nil), s.transcript...), s.transcriptKind, s.transcriptLoading
+}
+
+// LoadTranscript prefers the service's transcript and falls back to the
+// timestamps the shownotes already carry, so the panel always has content.
+func (s *State) LoadTranscript(ep api.Episode) {
+	if ep.EID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.transcriptEID == ep.EID {
+		s.mu.Unlock()
+		return
+	}
+	s.transcriptEID = ep.EID
+	s.transcript = nil
+	s.transcriptKind = ""
+	s.transcriptLoading = true
+	s.transcriptIndex = 0
+	s.mu.Unlock()
+	s.invalidate()
+	s.goDo(func() {
+		lines, official := s.client.EpisodeTranscript(ep.EID, ep.TranscriptMediaID)
+		kind := "字幕"
+		if !official || len(lines) == 0 {
+			kind = "时间轴"
+			duration := float64(ep.Duration)
+			if duration <= 0 {
+				duration = s.player.Duration()
+			}
+			lines = timelineFromShownotes(s.Shownotes(ep), duration)
+		}
+		s.mu.Lock()
+		if s.transcriptEID == ep.EID {
+			s.transcript = lines
+			s.transcriptKind = kind
+			s.transcriptLoading = false
+		}
 		s.mu.Unlock()
 	})
 }
@@ -2116,13 +2214,20 @@ func (s *State) SetPlayerExpanded(v bool) {
 	s.playerExpanded = v
 	eid := s.player.Current().EID
 	load := v && eid != "" && s.commentEID != eid
+	if v {
+		s.playerTab = 0
+		s.transcriptIndex = 0
+	}
 	s.mu.Unlock()
 	s.invalidate()
-	if load {
-		// Opening the sheet must fetch the episode's comments and listeners;
-		// without this the drawer only ever showed an empty list.
-		s.LoadComments(eid)
-		s.LoadLiveCount(eid)
+	if v {
+		// Opening the sheet must fetch the episode's comments, listeners and
+		// subtitles; without this the panel only ever showed empty states.
+		if load {
+			s.LoadComments(eid)
+			s.LoadLiveCount(eid)
+		}
+		s.LoadTranscript(s.CurrentEpisode())
 	}
 }
 func (s *State) PlayerExpanded() bool {
