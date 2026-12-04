@@ -369,9 +369,20 @@ func playerTopBar(c *ui.Context, s *State, accent, title, muted ui.Color) {
 // playerLeft is the artwork half: cover, metadata, transport, volume and the
 // panel switches, all vertically centred in the left half of the window.
 func playerLeft(c *ui.Context, s *State, item player.Item, accent, title, muted, line ui.Color) {
-	ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Justify(ui.Center).
-		AlignItems(ui.Center).Gap(16).Children(func() {
-		ui.Box(c).WidthPercent(68).MaxWidth(320).AspectRatio(1).Radius(20).
+	left := ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Justify(ui.Center).
+		AlignItems(ui.Center).Gap(16)
+	// Short windows get a smaller artwork and lose the volume rail so the
+	// transport and panel switches always stay on screen.
+	compact := left.Bounds().H > 0 && left.Bounds().H < 580
+	if compact {
+		left.Gap(10)
+	}
+	left.Children(func() {
+		coverPct, coverMax := float32(68), float32(320)
+		if compact {
+			coverPct, coverMax = 54, 220
+		}
+		ui.Box(c).WidthPercent(coverPct).MaxWidth(coverMax).AspectRatio(1).Radius(20).
 			Shadow(0, 26, 64, -10, ui.RGBA(0, 0, 0, 0.45)).Children(func() {
 			netimage.Image(c.Key("big-cover"), item.Cover, netimage.Options{MaxSide: 900}).Fill().Fit(ui.Cover).
 				Radius(20)
@@ -417,17 +428,19 @@ func playerLeft(c *ui.Context, s *State, item player.Item, accent, title, muted,
 		})
 
 		// The volume rail is deliberately shorter than the progress bar.
-		ui.Row(c).WidthPercent(62).MaxWidth(230).Gap(8).AlignItems(ui.Center).Children(func() {
-			icon := lucide.Volume2()
-			if s.player.Volume() < 0.05 {
-				icon = lucide.VolumeX()
-			}
-			ui.Icon(c, icon).FontSize(15).TextColor(muted)
-			v := s.player.Volume() * 100
-			if accentSlider(c, &v, 0, 100, accent, 16, 0).Changed() {
-				s.player.SetVolume(v / 100)
-			}
-		})
+		if !compact {
+			ui.Row(c).WidthPercent(62).MaxWidth(230).Gap(8).AlignItems(ui.Center).Children(func() {
+				icon := lucide.Volume2()
+				if s.player.Volume() < 0.05 {
+					icon = lucide.VolumeX()
+				}
+				ui.Icon(c, icon).FontSize(15).TextColor(muted)
+				v := s.player.Volume() * 100
+				if accentSlider(c, &v, 0, 100, accent, 16, 0).Changed() {
+					s.player.SetVolume(v / 100)
+				}
+			})
+		}
 
 		ui.Row(c).Gap(8).Padding(6, 0, 0, 0).Children(func() {
 			timeline := "时间轴"
