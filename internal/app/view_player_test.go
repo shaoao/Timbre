@@ -137,3 +137,59 @@ func TestPlayerVolumeHover(t *testing.T) {
 		t.Fatalf("volume flyout did not open: %v", tt.Texts())
 	}
 }
+
+// The playlist panel must not stay mounted while closed: its leftovers used
+// to slide out whenever the player or a page closed.
+func TestPlaylistDrawerOnlyExistsWhileOpen(t *testing.T) {
+	s := testState()
+	_ = s.player.Load(player.Item{EID: "e1", Title: "测试单集", Duration: 600}, 0)
+	s.mu.Lock()
+	s.loggedIn = true
+	s.route = RouteHome
+	s.mu.Unlock()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.Apply(c)
+		s.Root(c)
+	}, 1200, 760)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	if _, ok := tt.AccessByRole(ui.RoleDialog, ""); ok {
+		t.Fatal("closed playlist is still mounted as a dialog")
+	}
+
+	s.TogglePlaylist()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleDialog, ""); !ok {
+		t.Fatalf("open playlist missing: %v", tt.AccessAll())
+	}
+
+	// Closing the expanded player must not bring the panel back.
+	s.SetPlayerExpanded(true)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	s.SetPlayerExpanded(false)
+	s.ClosePlaylist()
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleDialog, ""); ok {
+		t.Fatal("playlist reappeared after the player closed")
+	}
+}
+
+// Shownotes without timestamps must never be dressed up as a transcript.
+func TestTimelineNeedsRealTimestamps(t *testing.T) {
+	if lines := timelineFromShownotes("这是一段没有时间点的节目简介。它只是简介。", 600); len(lines) != 0 {
+		t.Fatalf("invented %d timeline lines from plain shownotes", len(lines))
+	}
+	lines := timelineFromShownotes("00:00 开场\n05:30 正题", 600)
+	if len(lines) != 2 {
+		t.Fatalf("timeline lines = %d, want 2", len(lines))
+	}
+}

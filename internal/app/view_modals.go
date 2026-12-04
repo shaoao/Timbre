@@ -119,13 +119,25 @@ func modalHost(c *ui.Context, s *State) {
 		})
 	case ModalComment:
 		feedback.Drawer(c, &open, feedback.DrawerProps{Placement: feedback.Right, Size: 520, Title: "评论"}, func() {
-			comments := s.Comments()
 			if eid != "" && s.commentEID != eid {
 				s.LoadComments(eid)
 			}
 			layout.ScrollArea(c, layout.ScrollAreaProps{}, func() {
+				comments, total, more, loading := s.CommentsPage()
 				for i, cm := range comments {
 					commentCard(c, s, fmt.Sprintf("mc-%s-%d", cm.ID, i), cm)
+				}
+				if more {
+					b := action.Button(c, "查看全部评论", action.ButtonProps{Variant: action.Text, Size: theme.Small})
+					if total > len(comments) {
+						b = action.Button(c, fmt.Sprintf("查看全部评论（%s / %d）", formatCount(len(comments)), total), action.ButtonProps{Variant: action.Text, Size: theme.Small})
+					}
+					if b.Clicked() {
+						s.LoadMoreComments()
+					}
+					if loading {
+						feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+					}
 				}
 			})
 		})

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/netimage"
@@ -68,12 +69,14 @@ func iconButton(c *ui.Context, key any, icon *ui.SVG, title string, onClick func
 }
 
 func cover(c *ui.Context, key any, url string, size float32) ui.Element {
-	return netimage.Image(c.Key(key), url).Size(size, size).Radius(8)
+	// Keep only about what the tile shows at, so a long feed of covers does
+	// not hold full-resolution bitmaps in memory.
+	return netimage.Image(c.Key(key), url, netimage.Options{MaxSide: int(size * 3)}).Size(size, size).Radius(8)
 }
 
 // roundCover is the avatar variant, clipped to a circle like the reference.
 func roundCover(c *ui.Context, key any, url string, size float32) ui.Element {
-	return netimage.Image(c.Key(key), url).Size(size, size).Radius(size / 2)
+	return netimage.Image(c.Key(key), url, netimage.Options{MaxSide: int(size * 3)}).Size(size, size).Radius(size / 2)
 }
 
 func formatDuration(seconds float64) string {
@@ -104,6 +107,36 @@ func shortDate(iso string) string {
 		return iso[:10]
 	}
 	return iso
+}
+
+// relativeDate renders a publish date the way the app does ("3天前").
+func relativeDate(iso string) string {
+	if iso == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04:05Z", iso)
+	}
+	if err != nil {
+		if len(iso) >= 10 {
+			return iso[:10]
+		}
+		return iso
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d小时前", int(d.Hours()))
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%d天前", int(d.Hours()/24))
+	default:
+		return t.Format("2006-01-02")
+	}
 }
 
 func episodeCoverURL(ep api.Episode) string {
@@ -144,9 +177,31 @@ func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bo
 				if showPodcast && ep.Podcast.Title != "" {
 					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
 				}
-				if meta := episodeMeta(ep); meta != "" {
-					label(c, meta, true)
+				tk := theme.TokensOf(c)
+				meta := episodeMeta(ep)
+				if date := relativeDate(ep.PubDate); date != "" {
+					if meta != "" {
+						meta += " · "
+					}
+					meta += date
 				}
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+					if meta != "" {
+						label(c, meta, true)
+					}
+					if ep.PlayCount > 0 {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, lucide.Headphones()).FontSize(11).TextColor(tk.TextTertiary)
+							display.Text(c, formatCount(ep.PlayCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+						})
+					}
+					if ep.CommentCount > 0 {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, lucide.MessageCircle()).FontSize(11).TextColor(tk.TextTertiary)
+							display.Text(c, formatCount(ep.CommentCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+						})
+					}
+				})
 			})
 			ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
 				iconButton(c, "fav", lucide.Heart(), "收藏", func() { s.ToggleFavorite(ep) }, ep.IsFavorited)
@@ -161,41 +216,83 @@ func episodeRow(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bo
 	}
 }
 
-// episodeCard is the fixed-width card used by the horizontal shelves on the
-// home page. A full-width row inside a horizontal scroll has no width to
-// fill, which used to squeeze the title into a vertical strip.
-func episodeCard(c *ui.Context, s *State, key any, ep api.Episode, width float32) {
-	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).Width(width).Height(96).Shrink(0).Padding(10)
+// podcastTile is the responsive card used by the fill grids: a square cover
+// that stretches to its cell and tips in 3D on hover, then the title and
+// subscriber count underneath.
+func podcastTile(c *ui.Context, s *State, key any, pod api.Podcast) {
+	tk := theme.TokensOf(c)
+	card := ui.ButtonBase(c.Key(key)).FillWidth().Column().Gap(7).AlignItems(ui.Start).
+		Cursor(ui.CursorPointer).Padding(0, 0, 6, 0).Label("打开节目 " + pod.Title)
+	hover := card.AnimateTo("hover", boolFloat(card.Hovered()), ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	card.Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			cover(c, "cover", episodeCoverURL(ep), 56)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
-				display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(13).LineHeight(1.25)
-				if ep.Podcast.Title != "" {
-					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(12)
-				}
-				if meta := episodeMeta(ep); meta != "" {
-					label(c, meta, true)
-				}
-			})
+		lift := 1 + 0.03*hover
+		box := ui.Box(c).FillWidth().AspectRatio(1).Radius(13).Clip().
+			TransformOrigin(0.5, 0.5).Perspective(760).
+			RotateX(-7*hover).RotateY(9*hover).Scale(lift, lift).
+			Shadow(0, 10+16*hover, 30, -8, ui.RGBA(0, 0, 0, 0.28+0.14*hover))
+		box.Children(func() {
+			netimage.Image(c, pod.Image.PicURL, netimage.Options{MaxSide: 600}).Fill().Fit(ui.Cover)
+			if strings.Contains(pod.SubscriptionStatus, "SUBSCRIBED") {
+				ui.Row(c).Absolute().Bottom(8).Right(8).Height(22).PaddingX(9).Radius(11).
+					AlignItems(ui.Center).Background(tk.Success.Alpha(0.92)).Children(func() {
+					display.Text(c, "已订阅", display.TextProps{Strong: true}).
+						FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+				})
+			} else if pod.SubscriptionCount > 0 {
+				ui.Row(c).Absolute().Bottom(8).Right(8).Height(22).PaddingX(8).Radius(11).
+					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.5+0.2*hover)).Children(func() {
+					display.Text(c, formatCount(pod.SubscriptionCount)+" 订阅", display.TextProps{}).
+						FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+				})
+			}
 		})
-	})
-	if card.Clicked() {
-		s.OpenEpisode(ep.EID)
-	}
-}
-
-func podcastCard(c *ui.Context, s *State, key any, pod api.Podcast, size float32) {
-	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).Width(size + 12).Padding(6).Gap(8).AlignItems(ui.Center)
-	card.Children(func() {
-		cover(c, "cover", pod.Image.PicURL, size)
-		display.Text(c, pod.Title, display.TextProps{Rows: 1}).FontSize(13)
+		display.Text(c, pod.Title, display.TextProps{Rows: 1, Strong: true}).FontSize(13).
+			TextColor(accentOrMuted(card.Hovered(), tk.Text, tk.TextSecondary))
 		if pod.SubscriptionCount > 0 {
 			label(c, formatCount(pod.SubscriptionCount)+" 人订阅", true)
 		}
 	})
 	if card.Clicked() {
 		s.Navigate(RoutePodcast, pod.PID, "")
+	}
+}
+
+// episodeTile is the responsive episode card for the home grids. Unlike the
+// fixed-width shelf card it fills its grid cell, so a row never leaves an
+// empty column on the right.
+func episodeTile(c *ui.Context, s *State, key any, ep api.Episode, showPodcast bool) {
+	tk := theme.TokensOf(c)
+	card := layout.Block(c.Key(key), layout.BlockProps{Clickable: true}).FillWidth().Padding(10)
+	card.Children(func() {
+		ui.Row(c).Gap(11).AlignItems(ui.Start).Children(func() {
+			cover(c, "cover", episodeCoverURL(ep), 58)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+				display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(13).LineHeight(1.3)
+				if showPodcast && ep.Podcast.Title != "" {
+					display.Text(c, ep.Podcast.Title, display.TextProps{Rows: 1, Type: display.TextSecondary}).FontSize(11)
+				}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+					if meta := episodeMeta(ep); meta != "" {
+						display.Text(c, meta, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+					}
+					if ep.PlayCount > 0 {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, lucide.Headphones()).FontSize(11).TextColor(tk.TextTertiary)
+							display.Text(c, formatCount(ep.PlayCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+						})
+					}
+					if ep.CommentCount > 0 {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, lucide.MessageCircle()).FontSize(11).TextColor(tk.TextTertiary)
+							display.Text(c, formatCount(ep.CommentCount), display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+						})
+					}
+				})
+			})
+		})
+	})
+	if card.Clicked() {
+		s.OpenEpisode(ep.EID)
 	}
 }
 

@@ -313,8 +313,9 @@ var subtitlesScroll = ui.Animation{
 }
 
 // expandedPlayer is the full-screen listening room from the reference: the
-// cover and transport on the left, and subtitles, comments or shownotes on
-// the right, all washed in the cover's own colour.
+// cover and transport on the left half, and the timeline, comments or
+// shownotes on the right. Both halves sit flat on the window's own
+// background, with no tinted wash competing with the content.
 func expandedPlayer(c *ui.Context, s *State) {
 	if !s.PlayerExpanded() {
 		return
@@ -327,39 +328,19 @@ func expandedPlayer(c *ui.Context, s *State) {
 	ep := s.CurrentEpisode()
 	accent := episodeAccent(ep, podcastTint(ep, tk.Yellow9))
 
-	bg := ui.Hex("#0C0C0F")
-	panel := ui.Hex("#16161C")
-	line := ui.Hex("#2B2B33")
-	title := ui.Hex("#F7F7FA")
-	muted := ui.Hex("#9B9BA6")
-	if !tk.Dark {
-		bg = ui.Hex("#F8F5EF")
-		panel = ui.Hex("#FFFFFF")
-		line = ui.Hex("#E8E1D4")
-		title = ui.Hex("#1B1B1F")
-		muted = ui.Hex("#6E6A63")
-	}
+	bg := tk.BgLayout
+	title := tk.Text
+	muted := tk.TextSecondary
+	line := tk.Border
 
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(60).
 		Background(bg).Transition(playerFade).Children(func() {
-		// A blurred copy of the cover and an accent wash build the room.
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2).PassThrough().Children(func() {
-			netimage.Image(c.Key("p-backdrop"), item.Cover).Fill().Blur(80).Opacity(0.20)
-		})
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-1).PassThrough().
-			LinearGradient(ui.LinearGradient{Angle: 155, Stops: []ui.GradientStop{
-				{Color: accent.Alpha(0.42), At: 0},
-				{Color: bg.Alpha(0.86), At: 0.55},
-				{Color: bg, At: 1},
-			}})
-
-		ui.Column(c).Fill().Padding(10, 26, 18, 26).Children(func() {
+		ui.Column(c).Fill().Padding(8, 30, 22, 30).Children(func() {
 			playerTopBar(c, s, accent, title, muted)
 
-			ui.Row(c).Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Stretch).Gap(34).
-				Padding(6, 10, 0, 10).Children(func() {
+			ui.Row(c).Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Stretch).Gap(44).Children(func() {
 				playerLeft(c, s, item, accent, title, muted, line)
-				playerRight(c, s, ep, accent, title, muted, panel, line)
+				playerRight(c, s, ep, accent, title, muted, line)
 			})
 		})
 	})
@@ -386,67 +367,74 @@ func playerTopBar(c *ui.Context, s *State, accent, title, muted ui.Color) {
 }
 
 // playerLeft is the artwork half: cover, metadata, transport, volume and the
-// three panel switches ("字幕 / 评论 / 简介") that the request wanted placed on
-// the cover.
+// panel switches, all vertically centred in the left half of the window.
 func playerLeft(c *ui.Context, s *State, item player.Item, accent, title, muted, line ui.Color) {
-	ui.Column(c).Width(384).Shrink(0).MinHeight(0).Gap(14).AlignItems(ui.Start).Children(func() {
-		ui.Box(c).Shrink(0).Radius(18).Shadow(0, 26, 64, -8, ui.RGBA(0, 0, 0, 0.5)).Children(func() {
-			cover(c, "big-cover", item.Cover, 286)
-			// Two round shortcuts sit on the artwork itself, as requested:
-			// comments and the episode intro both switch the right panel.
+	ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Justify(ui.Center).
+		AlignItems(ui.Center).Gap(16).Children(func() {
+		ui.Box(c).WidthPercent(68).MaxWidth(320).AspectRatio(1).Radius(20).
+			Shadow(0, 26, 64, -10, ui.RGBA(0, 0, 0, 0.45)).Children(func() {
+			netimage.Image(c.Key("big-cover"), item.Cover, netimage.Options{MaxSide: 900}).Fill().Fit(ui.Cover).
+				Radius(20)
 			ui.Row(c).Absolute().Bottom(12).Right(12).Gap(6).Children(func() {
 				coverAction(c, s, "cover-comments", lucide.MessageCircle(), "评论", 1, accent)
 				coverAction(c, s, "cover-notes", lucide.AlignLeft(), "简介", 2, accent)
 			})
 		})
 
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				display.Text(c, item.Title, display.TextProps{Strong: true}).FontSize(23).LineHeight(1.2)
-				display.Text(c, item.Podcast, display.TextProps{}).FontSize(13).TextColor(muted)
+		ui.Column(c).WidthPercent(100).MaxWidth(460).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
+					display.Text(c, item.Title, display.TextProps{Strong: true}).FontSize(21).LineHeight(1.2)
+					display.Text(c, item.Podcast, display.TextProps{}).FontSize(12).TextColor(muted)
+				})
+				ep := s.CurrentEpisode()
+				barIcon(c, "p-fav", lucide.Heart(), "收藏", 18, accentOrMuted(ep.IsFavorited, accent, muted), func() {
+					s.ToggleFavorite(ep)
+				})
+				barIcon(c, "p-more", lucide.Info(), "单集详情", 17, muted, func() { s.OpenEpisode(item.EID) })
 			})
-			ep := s.CurrentEpisode()
-			barIcon(c, "p-fav", lucide.Heart(), "收藏", 19, accentOrMuted(ep.IsFavorited, accent, muted), func() {
-				s.ToggleFavorite(ep)
+
+			pos := s.player.Position()
+			duration := max(s.player.Duration(), 1)
+			ui.Column(c).FillWidth().Gap(2).Padding(4, 0, 0, 0).Children(func() {
+				if accentSlider(c, &pos, 0, duration, accent, 16, 0).Changed() {
+					s.player.Seek(pos)
+				}
+				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+					label(c, formatDuration(s.player.Position()), true)
+					label(c, formatDuration(duration), true)
+				})
 			})
-			barIcon(c, "p-more", lucide.Info(), "单集详情", 18, muted, func() { s.OpenEpisode(item.EID) })
 		})
 
-		pos := s.player.Position()
-		duration := max(s.player.Duration(), 1)
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			if accentSlider(c, &pos, 0, duration, accent, 16, 0).Changed() {
-				s.player.Seek(pos)
-			}
-			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-				label(c, formatDuration(s.player.Position()), true)
-				label(c, formatDuration(duration), true)
-			})
-		})
-
-		ui.Row(c).FillWidth().Gap(20).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			barIcon(c, "p-shuffle", lucide.Shuffle(), "随机播放", 17, muted, func() { s.PlaySibling(1) })
-			barIcon(c, "p-prev", lucide.SkipBack(), "上一集", 22, title, func() { s.PlaySibling(-1) })
+		ui.Row(c).WidthPercent(100).MaxWidth(340).Gap(22).AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).Children(func() {
+			barIcon(c, "p-shuffle", lucide.Shuffle(), "随机播放", 16, muted, func() { s.PlaySibling(1) })
+			barIcon(c, "p-prev", lucide.SkipBack(), "上一集", 21, title, func() { s.PlaySibling(-1) })
 			playCircle(c, s, accent)
-			barIcon(c, "p-next", lucide.SkipForward(), "下一集", 22, title, func() { s.PlaySibling(1) })
-			barIcon(c, "p-repeat", lucide.Repeat(), "循环播放", 17, muted, func() { s.PlaySibling(1) })
+			barIcon(c, "p-next", lucide.SkipForward(), "下一集", 21, title, func() { s.PlaySibling(1) })
+			barIcon(c, "p-repeat", lucide.Repeat(), "循环播放", 16, muted, func() { s.PlaySibling(1) })
 		})
 
-		// Volume, as in the reference page: a slim rail under the transport.
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+		// The volume rail is deliberately shorter than the progress bar.
+		ui.Row(c).WidthPercent(62).MaxWidth(230).Gap(8).AlignItems(ui.Center).Children(func() {
 			icon := lucide.Volume2()
 			if s.player.Volume() < 0.05 {
 				icon = lucide.VolumeX()
 			}
-			ui.Icon(c, icon).FontSize(16).TextColor(muted)
+			ui.Icon(c, icon).FontSize(15).TextColor(muted)
 			v := s.player.Volume() * 100
 			if accentSlider(c, &v, 0, 100, accent, 16, 0).Changed() {
 				s.player.SetVolume(v / 100)
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(8).Padding(10, 0, 0, 0).Children(func() {
-			panelTab(c, s, 0, lucide.Captions(), "字幕", accent, muted, line)
+		ui.Row(c).Gap(8).Padding(6, 0, 0, 0).Children(func() {
+			timeline := "时间轴"
+			if _, kind, _ := s.Transcript(); kind == "字幕" {
+				timeline = "字幕"
+			}
+			panelTab(c, s, 0, lucide.Captions(), timeline, accent, muted, line)
 			panelTab(c, s, 1, lucide.MessageCircle(), fmt.Sprintf("评论 %d", s.CurrentEpisode().CommentCount), accent, muted, line)
 			panelTab(c, s, 2, lucide.AlignLeft(), "简介", accent, muted, line)
 		})
@@ -482,23 +470,22 @@ func panelTab(c *ui.Context, s *State, tab int, icon *ui.SVG, text string, accen
 	}
 }
 
-// playerRight holds the switchable panel: subtitles follow the playhead,
-// comments load the moment the sheet opens, and shownotes keep their markdown.
-func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, panel, line ui.Color) {
-	ui.Column(c).Grow(1).Basis(0).MinHeight(0).MinWidth(0).Padding(18, 20).Gap(12).
-		Radius(20).Background(panel.Alpha(0.96)).Border(1, line).Children(func() {
+// playerRight holds the switchable panel on the flat window background:
+// timeline, comments or shownotes.
+func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, line ui.Color) {
+	ui.Column(c).Grow(1).Basis(0).MinHeight(0).MinWidth(0).Padding(4, 0).Gap(14).Children(func() {
 		tab := s.PlayerTab()
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			name := "字幕"
+			name := "时间轴"
 			switch tab {
 			case 1:
 				name = fmt.Sprintf("评论 %d", ep.CommentCount)
 			case 2:
 				name = "单集简介"
 			}
-			display.Text(c, name, display.TextProps{Strong: true}).FontSize(17).TextColor(title)
+			display.Text(c, name, display.TextProps{Strong: true}).FontSize(18).TextColor(title)
 			if tab == 0 {
-				if _, kind, _ := s.Transcript(); kind != "" {
+				if lines, kind, _ := s.Transcript(); len(lines) > 0 {
 					label(c, kind+" · 跟随播放", true)
 				}
 			}
@@ -540,18 +527,19 @@ func playerRight(c *ui.Context, s *State, ep api.Episode, accent, title, muted, 
 }
 
 func playerSubtitles(c *ui.Context, s *State, accent, title, muted ui.Color) {
-	lines, _, loading := s.Transcript()
+	lines, kind, loading := s.Transcript()
 	if loading {
 		ui.Column(c).FillWidth().Padding(40, 0).AlignItems(ui.Center).Gap(10).Children(func() {
 			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
-			label(c, "正在匹配字幕…", true)
+			label(c, "正在读取时间轴…", true)
 		})
 		return
 	}
 	if len(lines) == 0 {
-		emptyState(c, "暂时没有字幕", "这期节目还没有字幕，也缺少时间轴标记")
+		emptyState(c, "这期还没有时间轴", "小宇宙暂未开放逐句字幕，节目简介里也没有带时间点的章节")
 		return
 	}
+	_ = kind
 	pos := s.player.Position()
 	idx := transcriptIndexAt(lines, pos)
 	if s.player.IsPlaying() && idx != s.transcriptIndex {
@@ -559,24 +547,30 @@ func playerSubtitles(c *ui.Context, s *State, accent, title, muted ui.Color) {
 		s.transcriptScroll.ScrollTo(0, max(0, float32(idx*62-150)), subtitlesScroll)
 	}
 	layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true, State: &s.transcriptScroll}, func() {
-		ui.Column(c).FillWidth().Gap(4).Padding(0, 4).Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			for i, line := range lines {
 				active := i == idx
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("sub-%d", i))).FillWidth().Height(58).
-					Padding(6, 10).Radius(10).AlignItems(ui.Center).Justify(ui.Start).
+				row := ui.ButtonBase(c.Key(fmt.Sprintf("sub-%d", i))).FillWidth().MinHeight(52).
+					Padding(9, 12).Radius(12).AlignItems(ui.Center).Justify(ui.Start).
 					Cursor(ui.CursorPointer).Transition(ui.ElementTransition{Duration: 260 * time.Millisecond, Colors: true})
 				if active {
-					row.Background(accent.Alpha(0.16)).TextColor(title)
+					row.Background(accent.Alpha(0.14)).TextColor(title)
 				} else {
 					row.TextColor(muted)
 				}
 				row.Children(func() {
-					textColor := muted
-					if active {
-						textColor = title
-					}
-					display.Text(c, line.Text, display.TextProps{Rows: 2}).FontSize(activeFont(active)).
-						LineHeight(1.45).TextColor(textColor)
+					ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+						display.Text(c, formatDuration(line.Start), display.TextProps{}).
+							FontSize(11).TextColor(accent.Alpha(0.9)).Width(46)
+						textColor := muted
+						weight := display.TextProps{Rows: 3}
+						if active {
+							textColor = title
+							weight.Strong = true
+						}
+						display.Text(c, line.Text, weight).FontSize(activeFont(active)).
+							LineHeight(1.55).TextColor(textColor).Grow(1).Basis(0)
+					})
 				})
 				if row.Clicked() {
 					s.player.Seek(line.Start + 0.05)
@@ -626,13 +620,13 @@ func playerComments(c *ui.Context, s *State, ep api.Episode, accent ui.Color) {
 		}
 	})
 	layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
-		if s.CommentsLoading() {
+		comments, total, more, loading := s.CommentsPage()
+		if loading && len(comments) == 0 {
 			ui.Column(c).FillWidth().Padding(40, 0).AlignItems(ui.Center).Gap(10).Children(func() {
 				feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
 			})
 			return
 		}
-		comments := s.Comments()
 		if len(comments) == 0 {
 			emptyState(c, "还没有评论", "来说点什么吧")
 			return
@@ -640,8 +634,22 @@ func playerComments(c *ui.Context, s *State, ep api.Episode, accent ui.Color) {
 		for i, cm := range comments {
 			commentCard(c, s, fmt.Sprintf("cm-%s-%d", cm.ID, i), cm)
 		}
-		ui.Row(c).FillWidth().Justify(ui.Center).Padding(10, 0).Children(func() {
-			label(c, "— 已经到底了 —", true)
+		ui.Row(c).FillWidth().Justify(ui.Center).Padding(12, 0).Children(func() {
+			switch {
+			case more:
+				b := action.Button(c, "查看全部评论", action.ButtonProps{Variant: action.Text, Size: theme.Small})
+				if total > len(comments) {
+					b = action.Button(c, fmt.Sprintf("查看全部评论（%s / %d）", formatCount(len(comments)), total), action.ButtonProps{Variant: action.Text, Size: theme.Small})
+				}
+				if b.Clicked() {
+					s.LoadMoreComments()
+				}
+				if loading {
+					feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+				}
+			default:
+				label(c, "— 已经到底了 —", true)
+			}
 		})
 	}).Grow(1).Basis(0).MinHeight(0)
 }
@@ -742,8 +750,16 @@ func htmlToText(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// playlistDrawer only exists while the queue panel is open. Keeping it
+// mounted while closed let its animation state be inherited by a sibling
+// after the player or a dialog unmounted, which made a playlist fly out
+// whenever a page closed.
 func playlistDrawer(c *ui.Context, s *State) {
-	feedback.Drawer(c, &s.playlistOpen, feedback.DrawerProps{
+	if !s.PlaylistOpen() {
+		return
+	}
+	open := true
+	feedback.Drawer(c, &open, feedback.DrawerProps{
 		Placement: feedback.Right, Size: 400, Title: "播放列表",
 		Footer: func() {
 			if action.Button(c, "清空", action.ButtonProps{}).Clicked() {
@@ -787,4 +803,7 @@ func playlistDrawer(c *ui.Context, s *State) {
 			}
 		})
 	})
+	if !open {
+		s.ClosePlaylist()
+	}
 }

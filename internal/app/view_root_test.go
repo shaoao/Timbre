@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -34,6 +35,48 @@ func TestRootShell(t *testing.T) {
 	}
 	if tt.HasText("发现播客") || tt.HasText("Timbre") {
 		t.Fatal("old sidebar is still rendered")
+	}
+}
+
+// 精选节目 fills its row: six covers share the width instead of leaving an
+// empty strip on the right.
+func TestFeaturedPodcastsFillTheRow(t *testing.T) {
+	s := testState()
+	var pods []api.Podcast
+	for i := 0; i < 8; i++ {
+		pod := api.Podcast{PID: fmt.Sprintf("p%d", i), Title: fmt.Sprintf("节目 %d", i), SubscriptionCount: 1000}
+		pods = append(pods, pod)
+	}
+	s.mu.Lock()
+	s.loggedIn = true
+	s.route = RouteHome
+	s.home = homeData{Recommended: pods}
+	s.mu.Unlock()
+
+	tt := ui.NewTester(func(c *ui.Context) { s.Root(c) }, 1280, 800)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+
+	var firstRow int
+	var right float32
+	for i := 0; i < 8; i++ {
+		el, ok := tt.Access(fmt.Sprintf("打开节目 节目 %d", i))
+		if !ok {
+			continue
+		}
+		if firstRow == 0 {
+			firstRow = int(el.Bounds.Y)
+		}
+		if int(el.Bounds.Y) != firstRow {
+			continue
+		}
+		if r := el.Bounds.X + el.Bounds.W; r > right {
+			right = r
+		}
+	}
+	if right < 1180 {
+		t.Fatalf("featured grid stops at %.0f, leaving the right side empty", right)
 	}
 }
 

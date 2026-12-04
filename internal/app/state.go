@@ -148,10 +148,18 @@ type State struct {
 	comments        []api.Comment
 	commentEID      string
 	commentsLoading bool
+	commentsMore    json.RawMessage
+	commentsTotal   int
 	replyTo         string
 	liveCount       string
 	commentSort     int
 	currentEp       api.Episode
+
+	// Reply threads are fetched on demand and remembered per primary
+	// comment, so expanding a reply list costs one request at most.
+	replyThreads map[string][]api.Comment
+	replyOpen    map[string]bool
+	replyLoading map[string]bool
 
 	// Full-screen player state: the right-hand panel can show subtitles, the
 	// episode's comments or its shownotes, and the subtitle list follows the
@@ -230,6 +238,9 @@ func NewState(client *api.Client, backend *bridge.App, p *player.Player) *State 
 		proxyEnabled: viper.GetBool("proxy.enabled"),
 		proxyIP:      viper.GetString("proxy.ip"), proxyPort: viper.GetString("proxy.port"),
 		booting: true, volumeBefore: 0.8,
+		replyThreads: map[string][]api.Comment{},
+		replyOpen:    map[string]bool{},
+		replyLoading: map[string]bool{},
 	}
 	if s.themeMode == "" {
 		s.themeMode = "system"
@@ -1324,6 +1335,10 @@ func (s *State) LoadComments(eid string) {
 	s.mu.Lock()
 	s.commentEID = eid
 	s.comments = nil
+	s.commentsMore = nil
+	s.commentsTotal = 0
+	s.replyThreads = map[string][]api.Comment{}
+	s.replyOpen = map[string]bool{}
 	s.commentsLoading = eid != ""
 	s.mu.Unlock()
 	s.invalidate()
@@ -1347,10 +1362,108 @@ func (s *State) LoadComments(eid string) {
 		s.mu.Lock()
 		if s.commentEID == eid {
 			s.comments = comments
+			s.commentsMore = list.LoadMoreKey
+			s.commentsTotal = list.TotalCount
 			s.commentsLoading = false
 		}
 		s.mu.Unlock()
 	})
+}
+
+// LoadMoreComments appends the next page of primary comments. It no-ops
+// while a load is in flight or when the service says there is no more.
+func (s *State) LoadMoreComments() {
+	s.mu.RLock()
+	eid := s.commentEID
+	more := append(json.RawMessage(nil), s.commentsMore...)
+	loading := s.commentsLoading
+	s.mu.RUnlock()
+	if eid == "" || loading || len(more) == 0 || string(more) == "null" {
+		return
+	}
+	s.mu.Lock()
+	s.commentsLoading = true
+	s.mu.Unlock()
+	s.invalidate()
+	s.goDo(func() {
+		var key any
+		_ = json.Unmarshal(more, &key)
+		order := "HOT"
+		s.mu.RLock()
+		if s.commentSort == 1 {
+			order = "TIME"
+		}
+		s.mu.RUnlock()
+		list, err := s.client.CommentPrimary(order, eid, "EPISODE", key)
+		if err != nil {
+			s.mu.Lock()
+			s.commentsLoading = false
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		var comments []api.Comment
+		_ = json.Unmarshal(list.Data, &comments)
+		s.mu.Lock()
+		if s.commentEID == eid {
+			s.comments = append(s.comments, comments...)
+			s.commentsMore = list.LoadMoreKey
+			s.commentsLoading = false
+		}
+		s.mu.Unlock()
+		s.invalidate()
+	})
+}
+
+// CommentsPage reports the loaded comments, the total the service announced
+// and whether more can be fetched.
+func (s *State) CommentsPage() ([]api.Comment, int, bool, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	more := len(s.commentsMore) > 0 && string(s.commentsMore) != "null"
+	return s.comments, s.commentsTotal, more, s.commentsLoading
+}
+
+// ToggleReplies expands or folds a comment's replies, fetching the full
+// thread the first time it is opened.
+func (s *State) ToggleReplies(cm api.Comment) {
+	s.mu.Lock()
+	open := !s.replyOpen[cm.ID]
+	s.replyOpen[cm.ID] = open
+	loaded := len(s.replyThreads[cm.ID]) > 0
+	need := open && !loaded && (cm.ReplyCount > 0 || len(cm.Replies) > 0)
+	s.replyLoading[cm.ID] = need
+	s.mu.Unlock()
+	s.invalidate()
+	if !need {
+		return
+	}
+	s.goDo(func() {
+		list, err := s.client.CommentThread(cm.ID, "SMART")
+		var replies []api.Comment
+		if err == nil {
+			_ = json.Unmarshal(list.Data, &replies)
+		}
+		if len(replies) == 0 {
+			replies = cm.Replies
+		}
+		s.mu.Lock()
+		s.replyThreads[cm.ID] = replies
+		s.replyLoading[cm.ID] = false
+		s.mu.Unlock()
+		s.invalidate()
+	})
+}
+
+// Replies returns a comment's replies and whether its thread is open.
+func (s *State) Replies(cm api.Comment) ([]api.Comment, bool, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	replies, ok := s.replyThreads[cm.ID]
+	if !ok || len(replies) == 0 {
+		replies = cm.Replies
+	}
+	return replies, s.replyOpen[cm.ID], s.replyLoading[cm.ID]
 }
 
 func (s *State) CommentsLoading() bool {
@@ -1379,7 +1492,9 @@ func (s *State) SetPlayerTab(tab int) {
 func (s *State) Transcript() ([]api.TranscriptLine, string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]api.TranscriptLine(nil), s.transcript...), s.transcriptKind, s.transcriptLoading
+	// The loader replaces the slice instead of appending to it, so handing
+	// out the current backing array is safe and saves a copy each frame.
+	return s.transcript, s.transcriptKind, s.transcriptLoading
 }
 
 // LoadTranscript prefers the service's transcript and falls back to the
@@ -1447,7 +1562,7 @@ func (s *State) Shownotes(ep api.Episode) string {
 func (s *State) Comments() []api.Comment {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]api.Comment(nil), s.comments...)
+	return s.comments
 }
 
 func (s *State) SetCommentSort(v int) {
@@ -2329,6 +2444,15 @@ func (s *State) PlayerExpanded() bool {
 func (s *State) TogglePlaylist() {
 	s.mu.Lock()
 	s.playlistOpen = !s.playlistOpen
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// ClosePlaylist syncs a close the drawer itself reported, so the host can stop
+// mounting it instead of leaving a hidden instance behind.
+func (s *State) ClosePlaylist() {
+	s.mu.Lock()
+	s.playlistOpen = false
 	s.mu.Unlock()
 	s.invalidate()
 }

@@ -49,24 +49,10 @@ func timelineFromShownotes(text string, duration float64) []api.TranscriptLine {
 	if len(lines) >= 2 {
 		return lines
 	}
-	// No timestamps: spread the shownotes paragraphs across the episode so
-	// the list still follows the audio as a rough chapter outline.
-	paragraphs := splitParagraphs(text)
-	if len(paragraphs) == 0 {
-		return nil
-	}
-	if len(paragraphs) > 80 {
-		paragraphs = paragraphs[:80]
-	}
-	if duration <= 0 {
-		duration = 600
-	}
-	out := make([]api.TranscriptLine, 0, len(paragraphs))
-	for i, paragraph := range paragraphs {
-		start := duration * float64(i) / float64(len(paragraphs))
-		out = append(out, api.TranscriptLine{Start: start, Text: paragraph})
-	}
-	return out
+	// Without explicit timestamps there is no timeline to follow. Spreading
+	// the shownotes across the audio only pretended to be a transcript, so
+	// the player now says there is none instead.
+	return nil
 }
 
 func splitParagraphs(text string) []string {

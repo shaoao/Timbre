@@ -32,91 +32,80 @@ func homePage(c *ui.Context, s *State) {
 
 	greetingHero(c, s)
 
-	if len(home.EditorPicks) > 0 {
-		featuredEpisode(c, s, home.EditorPicks[0])
+	var subs []api.Podcast
+	if list := s.Subscriptions(); len(list) > 0 {
+		subs = append([]api.Podcast(nil), list...)
+		sort.SliceStable(subs, func(i, j int) bool {
+			return subs[i].LatestEpisodePubDate > subs[j].LatestEpisodePubDate
+		})
+		if len(subs) > 12 {
+			subs = subs[:12]
+		}
 	}
 
-	// Continue where the listener left off: the subscription list is already
-	// in memory, so this section costs no extra request.
-	subs := s.Subscriptions()
-	if len(subs) > 0 {
-		updates := append([]api.Podcast(nil), subs...)
-		sort.SliceStable(updates, func(i, j int) bool {
-			return updates[i].LatestEpisodePubDate > updates[j].LatestEpisodePubDate
+	// Every shelf is a fill grid: the columns share the page width, so no
+	// section ever leaves an empty strip on the right.
+	if len(home.EditorPicks) > 0 {
+		sectionHeader(c, "编辑精选", "", nil)
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+			for i, ep := range home.EditorPicks {
+				episodeTile(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, true)
+			}
 		})
-		if len(updates) > 12 {
-			updates = updates[:12]
-		}
+	}
+
+	if len(home.Recommended) > 0 {
+		sectionHeader(c, "精选节目", "", nil)
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
+			for i, pod := range home.Recommended {
+				podcastTile(c, s, fmt.Sprintf("rec-%s-%d", pod.PID, i), pod)
+			}
+		})
+	}
+
+	if len(subs) > 0 {
 		sectionHeader(c, "订阅更新", "查看全部", func() { s.Navigate(RouteSubscription, "", "") })
-		ui.ScrollHorizontal(c).Height(200).Children(func() {
-			ui.Row(c).Gap(14).Children(func() {
-				for i, pod := range updates {
-					podcastCard(c, s, fmt.Sprintf("upd-%s-%d", pod.PID, i), pod, 124)
-				}
-			})
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
+			for i, pod := range subs {
+				podcastTile(c, s, fmt.Sprintf("upd-%s-%d", pod.PID, i), pod)
+			}
 		})
 	}
 
 	if played := s.Played(); len(played) > 0 {
 		sectionHeader(c, "继续收听", "全部", func() { s.Navigate(RouteProfile, "", s.CurrentUser().UID) })
-		ui.ScrollHorizontal(c).Height(100).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				for i, ep := range played {
-					episodeCard(c, s, fmt.Sprintf("cont-%s-%d", ep.EID, i), ep, 320)
-				}
-			})
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+			for i, ep := range played {
+				episodeTile(c, s, fmt.Sprintf("cont-%s-%d", ep.EID, i), ep, true)
+			}
 		})
 	}
 
 	if len(home.Popular) > 0 {
 		sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
-		ui.ScrollHorizontal(c).Height(100).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				for i, ep := range home.Popular {
-					episodeCard(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, 340)
-				}
-			})
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+			for i, ep := range home.Popular {
+				episodeTile(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, true)
+			}
 		})
 	}
-	if len(home.EditorPicks) > 0 {
-		sectionHeader(c, "编辑精选", "", nil)
-		ui.ScrollHorizontal(c).Height(100).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				for i, ep := range home.EditorPicks {
-					episodeCard(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, 340)
-				}
-			})
-		})
-	}
-	if len(home.Recommended) > 0 {
-		sectionHeader(c, "精选节目", "", nil)
-		ui.ScrollHorizontal(c).Height(188).Children(func() {
-			ui.Row(c).Gap(12).Children(func() {
-				for i, pod := range home.Recommended {
-					podcastCard(c, s, fmt.Sprintf("rec-%s-%d", pod.PID, i), pod, 112)
-				}
-			})
-		})
-	}
+
 	if len(home.Likes) > 0 {
 		sectionHeader(c, "TA 们的喜欢", "", nil)
-		ui.ScrollHorizontal(c).Height(100).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				for i, pick := range home.Likes {
-					ep := pick.Episode
-					episodeCard(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, 340)
-				}
-			})
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 320, MaxColumns: 2, Gap: 12}).Children(func() {
+			for i, pick := range home.Likes {
+				ep := pick.Episode
+				episodeTile(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, true)
+			}
 		})
 	}
+
 	if len(home.NewPodcasts) > 0 {
 		sectionHeader(c, "TA 们开始创作新播客", "", nil)
-		ui.ScrollHorizontal(c).Height(100).Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				for i, ep := range home.NewPodcasts {
-					episodeCard(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, 340)
-				}
-			})
+		layout.Grid(c, layout.GridProps{MaxItemWidth: 300, MaxColumns: 3, Gap: 12}).Children(func() {
+			for i, ep := range home.NewPodcasts {
+				episodeTile(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, true)
+			}
 		})
 	}
 }
@@ -170,48 +159,6 @@ func greetingHero(c *ui.Context, s *State) {
 	})
 }
 
-// featuredEpisode is the large "today's pick" card that gives the home page
-// a focal point instead of another identical shelf.
-func featuredEpisode(c *ui.Context, s *State, ep api.Episode) {
-	tk := theme.TokensOf(c)
-	accent := episodeAccent(ep, tk.Yellow9)
-	card := ui.Row(c).FillWidth().Padding(18).Radius(18).Gap(18).AlignItems(ui.Center).
-		Background(tk.FillQuaternary).Border(1, tk.Border)
-	card.Children(func() {
-		ui.Box(c).Shrink(0).Radius(12).Shadow(0, 14, 34, -8, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
-			cover(c, "featured-cover", episodeCoverURL(ep), 132)
-		})
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				display.Tag(c, "今日精选", display.TagProps{Size: theme.Small})
-				label(c, ep.Podcast.Title, true)
-				if meta := episodeMeta(ep); meta != "" {
-					label(c, meta, true)
-				}
-			})
-			display.Text(c, ep.Title, display.TextProps{Rows: 2, Strong: true}).FontSize(19).LineHeight(1.3)
-			if desc := htmlToText(ep.Description); desc != "" {
-				display.Text(c, desc, display.TextProps{Rows: 2, Type: display.TextSecondary}).FontSize(12).LineHeight(1.6)
-			}
-		})
-		ui.Column(c).Shrink(0).Gap(8).AlignItems(ui.End).Children(func() {
-			b := ui.ButtonBase(c.Key("featured-play")).Height(34).PaddingX(18).Radius(17).
-				Row().Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-				Background(accent).Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Colors: true})
-			b.Children(func() {
-				ui.Icon(c, lucide.Play()).FontSize(14).TextColor(ui.Hex("#141414"))
-				display.Text(c, "立即收听", display.TextProps{Strong: true}).FontSize(12).TextColor(ui.Hex("#141414"))
-			})
-			if b.Clicked() {
-				s.PlayEpisode(ep, true, 0)
-			}
-			if action.Button(c, "收藏", action.ButtonProps{Size: theme.Small}).Clicked() {
-				s.ToggleFavorite(ep)
-			}
-		})
-	})
-}
-
 func searchPage(c *ui.Context, s *State) {
 	data, keyword, tab := s.SearchView()
 	if keyword == "" {
@@ -238,9 +185,9 @@ func searchPage(c *ui.Context, s *State) {
 				if len(data.Podcasts) == 0 {
 					emptyState(c, "没有找到节目", "换个关键词试试")
 				}
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 8}).Children(func() {
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
 					for i, pod := range data.Podcasts {
-						podcastCard(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod, 104)
+						podcastTile(c, s, fmt.Sprintf("sp-%s-%d", pod.PID, i), pod)
 					}
 				})
 			case 1:
@@ -270,9 +217,11 @@ func subscriptionPage(c *ui.Context, s *State) {
 		emptyState(c, "还没有订阅", "在发现页找到喜欢的节目吧")
 		return
 	}
-	layout.Grid(c, layout.GridProps{MaxItemWidth: 180, MaxColumns: 6}).Children(func() {
+	// Larger square covers than before, sharing the width so the page is a
+	// tidy wall of artwork instead of a sparse row with wasted space.
+	layout.Grid(c, layout.GridProps{MaxItemWidth: 200, MaxColumns: 6, Gap: 20}).Children(func() {
 		for i, pod := range podcasts {
-			podcastCard(c, s, fmt.Sprintf("sub-%s-%d", pod.PID, i), pod, 116)
+			podcastTile(c, s, fmt.Sprintf("sub-%s-%d", pod.PID, i), pod)
 		}
 	})
 }
@@ -308,38 +257,63 @@ func favoritesPage(c *ui.Context, s *State) {
 }
 
 func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
+	commentRow(c, s, key, cm, 0)
+}
+
+// commentRow is one comment and, when expanded, its replies. Depth 0 is a
+// top-level comment; replies are indented under it.
+func commentRow(c *ui.Context, s *State, key any, cm api.Comment, depth int) {
 	tk := theme.TokensOf(c)
-	card := layout.Block(c.Key(key), layout.BlockProps{Variant: layout.BlockOutlined}).Padding(12).Gap(8)
+	pad := float32(12)
+	if depth > 0 {
+		pad = 8
+	}
+	card := layout.Block(c.Key(key), layout.BlockProps{}).FillWidth().Padding(pad).Gap(8)
 	card.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(9).AlignItems(ui.Start).Children(func() {
 			if cm.Author.Avatar.Picture.PicURL != "" {
-				roundCover(c, fmt.Sprintf("%v-avatar", key), cm.Author.Avatar.Picture.PicURL, 28)
+				roundCover(c, fmt.Sprintf("%v-avatar", key), cm.Author.Avatar.Picture.PicURL, 30)
+			} else {
+				display.Avatar(c, cm.Author.Nickname, display.AvatarProps{Size: 30})
 			}
-			display.Text(c, cm.Author.Nickname, display.TextProps{Strong: true}).FontSize(13)
-			if cm.Pinned {
-				display.Tag(c, "置顶", display.TagProps{Size: theme.Small})
-			}
-			label(c, shortDate(cm.CreatedAt), true)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					display.Text(c, cm.Author.Nickname, display.TextProps{Strong: true}).FontSize(12).TextColor(tk.TextSecondary)
+					if cm.Pinned {
+						display.Tag(c, "置顶", display.TagProps{Size: theme.Small})
+					}
+				})
+				if cm.Text != "" {
+					display.Text(c, cm.Text, display.TextProps{Rows: 8}).FontSize(13).LineHeight(1.6)
+				}
+				commentActions(c, s, cm, key)
+				commentReplies(c, s, key, cm)
+			})
 		})
-		if cm.Text != "" {
-			display.Text(c, cm.Text, display.TextProps{Rows: 4}).LineHeight(1.6)
-		}
-		if cm.Episode.Title != "" {
-			label(c, "来自："+cm.Episode.Title, true)
-		}
-		ui.Row(c).Gap(8).Children(func() {
-			like := fmt.Sprintf("赞 %d", cm.LikeCount)
-			if cm.Liked {
-				like = fmt.Sprintf("已赞 %d", cm.LikeCount)
+	})
+}
+
+// commentActions shows like, reply and collect as quiet icon controls, as the
+// reference client does, with a count only where it matters.
+func commentActions(c *ui.Context, s *State, cm api.Comment, key any) {
+	tk := theme.TokensOf(c)
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+		commentIcon(c, s, fmt.Sprintf("%v-like", key), lucide.Heart(), formatCount(cm.LikeCount), cm.Liked, func() {
+			s.LikeComment(cm)
+		})
+		commentIcon(c, s, fmt.Sprintf("%v-reply", key), lucide.MessageCircle(), "", false, func() {
+			s.SetReplyTo(cm.ID)
+			s.SetPlayerExpanded(true)
+			s.SetPlayerTab(1)
+		})
+		commentIcon(c, s, fmt.Sprintf("%v-collect", key), lucide.Bookmark(), "", cm.Collected, func() {
+			s.ToggleCollectComment(cm)
+			if s.Route() == RouteFavorites {
+				s.LoadFavorites()
 			}
-			if action.Button(c, like, action.ButtonProps{Size: theme.Small}).Clicked() {
-				s.LikeComment(cm)
-			}
-			if action.Button(c, "回复", action.ButtonProps{Size: theme.Small}).Clicked() {
-				s.SetReplyTo(cm.ID)
-				s.SetPlayerExpanded(true)
-			}
-			if cm.Voice.URL != "" && action.Button(c, "播放语音", action.ButtonProps{Size: theme.Small}).Clicked() {
+		})
+		if cm.Voice.URL != "" {
+			commentIcon(c, s, fmt.Sprintf("%v-voice", key), lucide.Play(), formatDuration(float64(cm.Voice.Duration)), false, func() {
 				voice := cm.Voice.URL
 				commentID := cm.ID
 				authorCover := cm.Author.Avatar.Picture.PicURL
@@ -347,20 +321,80 @@ func commentCard(c *ui.Context, s *State, key any, cm api.Comment) {
 					_ = s.player.Load(player.Item{URL: voice, EID: commentID, Title: "语音评论", Cover: authorCover}, 0)
 					s.player.Play()
 				})
-			}
-			collect := "收藏"
-			if cm.Collected {
-				collect = "取消收藏"
-			}
-			if action.Button(c, collect, action.ButtonProps{Size: theme.Small}).Clicked() {
-				s.ToggleCollectComment(cm)
-				if s.Route() == RouteFavorites {
-					s.LoadFavorites()
-				}
-			}
-		})
+			})
+		}
 	})
 	_ = tk
+}
+
+func commentIcon(c *ui.Context, s *State, key any, icon *ui.SVG, count string, active bool, onClick func()) {
+	tk := theme.TokensOf(c)
+	tint := tk.TextTertiary
+	if active {
+		tint = tk.Error
+	}
+	b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(6).Radius(7).Row().Gap(4).AlignItems(ui.Center).
+		Cursor(ui.CursorPointer).Transition(ui.ElementTransition{Duration: 130 * time.Millisecond, Colors: true})
+	if b.Hovered() {
+		b.Background(tk.FillSecondary)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).FontSize(13).TextColor(tint)
+		if count != "" && count != "0" {
+			display.Text(c, count, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+		}
+	})
+	if b.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+// commentReplies folds the thread away, loading it the first time it opens.
+func commentReplies(c *ui.Context, s *State, key any, cm api.Comment) {
+	tk := theme.TokensOf(c)
+	replies, open, loading := s.Replies(cm)
+	total := cm.ReplyCount
+	if total < len(replies) {
+		total = len(replies)
+	}
+	if total == 0 && len(replies) == 0 {
+		return
+	}
+	labelText := fmt.Sprintf("展开 %d 条回复", total)
+	if open {
+		labelText = "收起回复"
+	}
+	toggle := ui.ButtonBase(c.Key(fmt.Sprintf("%v-replies-toggle", key))).Height(24).PaddingX(6).
+		Radius(7).Row().Gap(4).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(labelText)
+	toggle.TextColor(tk.TextTertiary)
+	if toggle.Hovered() {
+		toggle.Background(tk.FillSecondary)
+	}
+	toggle.Children(func() {
+		icon := lucide.ChevronDown()
+		if open {
+			icon = lucide.ChevronUp()
+		}
+		ui.Icon(c, icon).FontSize(12).TextColor(tk.TextTertiary)
+		display.Text(c, labelText, display.TextProps{}).FontSize(11).TextColor(tk.TextTertiary)
+	})
+	if toggle.Clicked() {
+		s.ToggleReplies(cm)
+	}
+	if !open {
+		return
+	}
+	if loading && len(replies) == 0 {
+		ui.Row(c).Padding(6, 4).Children(func() {
+			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
+		})
+		return
+	}
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 0, 8).Children(func() {
+		for i, reply := range replies {
+			commentRow(c, s, fmt.Sprintf("%v-r-%s-%d", key, reply.ID, i), reply, 1)
+		}
+	})
 }
 
 func podcastPage(c *ui.Context, s *State) {
@@ -428,9 +462,11 @@ func podcastPage(c *ui.Context, s *State) {
 					})
 				}
 			case 2:
-				for i, rel := range related {
-					podcastCard(c, s, fmt.Sprintf("rel-%s-%d", rel.PID, i), rel, 96)
-				}
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 150, MaxColumns: 6, Gap: 16}).Children(func() {
+					for i, rel := range related {
+						podcastTile(c, s, fmt.Sprintf("rel-%s-%d", rel.PID, i), rel)
+					}
+				})
 			}
 		})
 	})
@@ -536,9 +572,9 @@ func profilePage(c *ui.Context, s *State) {
 					emptyState(c, "还没有创建播客", "")
 					break
 				}
-				layout.Grid(c, layout.GridProps{MaxItemWidth: 180, MaxColumns: 6}).Children(func() {
+				layout.Grid(c, layout.GridProps{MaxItemWidth: 180, MaxColumns: 6, Gap: 18}).Children(func() {
 					for i, pod := range pods {
-						podcastCard(c, s, fmt.Sprintf("op-%s-%d", pod.PID, i), pod, 116)
+						podcastTile(c, s, fmt.Sprintf("op-%s-%d", pod.PID, i), pod)
 					}
 				})
 			case 2:
