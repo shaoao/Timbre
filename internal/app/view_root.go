@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
@@ -45,8 +46,13 @@ func (s *State) Root(c *ui.Context) {
 		if s.Route() == RouteLogin || !s.LoggedIn() {
 			loginPage(c, s)
 		} else {
-			contentCard(c, s)
-			playerBar(c, s)
+			ui.Row(c).Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+				sidebar(c, s)
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+					contentCard(c, s)
+					playerBar(c, s)
+				})
+			})
 		}
 		expandedPlayer(c, s)
 		modalHost(c, s)
@@ -57,37 +63,32 @@ func (s *State) Root(c *ui.Context) {
 	s.ReportPlayback()
 }
 
-// titleBar mirrors the original client: back/forward on the left, the section
-// tabs in the middle, then search, the signed-in avatar and the settings gear.
+// titleBar keeps only the essentials: navigation arrows on the left, one
+// large search field in the middle, and the account controls on the right.
 func titleBar(c *ui.Context, s *State) {
 	bar := c.TitleBar()
-	height := float32(44)
-	if bar.Height > 44 {
+	height := float32(52)
+	if bar.Height > 52 {
 		height = bar.Height
 	}
 	inset := float32(8)
 	if bar.Left > 0 {
 		inset = max(bar.Left+8, 84) - 6
 	}
-	ui.Row(c).Height(height).Shrink(0).AlignItems(ui.Center).Padding(0, 12, 0, inset).DragWindow().Children(func() {
+	ui.Row(c).Height(height).Shrink(0).AlignItems(ui.Center).Padding(0, 14, 0, inset).DragWindow().Children(func() {
 		ui.Row(c).Grow(1).Basis(0).Gap(2).AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 			iconButton(c, "back", lucide.ArrowLeft(), "后退", s.Back, false, !s.CanBack())
 			iconButton(c, "forward", lucide.ArrowRight(), "前进", s.Forward, false, !s.CanForward())
 		})
 
 		if s.LoggedIn() {
-			ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
-				navItem(c, s, RouteHome, "首页")
-				navItem(c, s, RouteSubscription, "订阅")
-				navItem(c, s, RouteFavorites, "收藏")
-			})
+			searchBox(c, s)
+		} else {
+			ui.Box(c).Grow(1).Basis(0)
 		}
 
 		ui.Row(c).Grow(1).Basis(0).Gap(10).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 			if s.LoggedIn() {
-				searchBox(c, s)
-				// The avatar is the account entry; the gear beside it opens the
-				// settings page, as the reference client does.
 				titleAvatar(c, s)
 				iconButton(c, "title-settings", lucide.Settings(), "设置", func() {
 					s.Navigate(RouteSetting, "", "")
@@ -97,36 +98,62 @@ func titleBar(c *ui.Context, s *State) {
 	})
 }
 
-func navItem(c *ui.Context, s *State, r Route, text string) {
+// sidebar is the floating icon rail from the reference client: hover shows
+// the section name and the active item has a warm brand pill.
+func sidebar(c *ui.Context, s *State) {
+	tk := theme.TokensOf(c)
+	ui.Column(c).Width(64).Shrink(0).Padding(6, 8).Gap(6).AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+		ui.Column(c).Width(48).Padding(6).Gap(6).Radius(14).AlignItems(ui.Center).
+			Background(tk.BgContainer).Border(1, tk.Border).Shadow(0, 8, 24, -6, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
+			railItem(c, s, RouteHome, lucide.House(), "首页")
+			railItem(c, s, RouteSubscription, lucide.Rss(), "订阅")
+			railItem(c, s, RouteFavorites, lucide.Bookmark(), "收藏")
+			railItem(c, s, RoutePicks, lucide.Sparkles(), "精选")
+		})
+		ui.Box(c).Grow(1).Basis(0)
+	})
+}
+
+func railItem(c *ui.Context, s *State, r Route, icon *ui.SVG, text string) {
 	tk := theme.TokensOf(c)
 	active := s.Route() == r
-	b := ui.ButtonBase(c.Key("nav-" + string(r))).Height(30).PaddingX(12).Radius(8).Cursor(ui.CursorPointer)
-	if active {
+	b := ui.ButtonBase(c.Key("rail-"+string(r))).Size(36, 36).Radius(10).Center().
+		Cursor(ui.CursorPointer).Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Colors: true})
+	switch {
+	case active:
+		b.Background(tk.Yellow.Alpha(0.22)).TextColor(tk.YellowActive)
+	case b.Hovered():
 		b.Background(tk.FillSecondary).TextColor(tk.Text)
-	} else {
+	default:
 		b.TextColor(tk.TextSecondary)
 	}
 	if b.Clicked() {
 		s.Navigate(r, "", "")
 	}
 	b.Children(func() {
-		ui.Text(c, text).FontSize(13).FontWeight(500).SingleLine()
+		ui.Icon(c, icon).FontSize(18)
 	})
+	overlay.Tooltip(c, b, text, overlay.TooltipProps{Placement: overlay.Right})
 }
 
-// searchBox keeps the compact Lobe input look without the focus-ring
-// transition that makes native typing feel laggy.
+// searchBox is the single, centered search entry; typing opens the results
+// page immediately and loads after a short debounce.
 func searchBox(c *ui.Context, s *State) {
 	tk := theme.TokensOf(c)
-	ui.Row(c).Width(190).Height(30).PaddingX(10).Gap(6).AlignItems(ui.Center).
-		Radius(8).Background(tk.FillQuaternary).Border(1, tk.Border).Children(func() {
-		ui.Icon(c, lucide.Search()).FontSize(13).TextColor(tk.TextTertiary)
-		// Bind the real field: a per-frame local copy loses every keystroke.
-		in := ui.TextInputBase(c, &s.keyword).Grow(1).FocusRing(false).Placeholder("搜索").
-			PlaceholderColor(tk.TextPlaceholder).FontSize(12)
+	ui.Row(c).Width(420).Height(36).PaddingX(13).Gap(8).AlignItems(ui.Center).
+		Radius(18).Background(tk.FillQuaternary).Border(1, tk.Border).
+		Transition(ui.ElementTransition{Duration: 180 * time.Millisecond, Colors: true}).Children(func() {
+		ui.Icon(c, lucide.Search()).FontSize(15).TextColor(tk.TextTertiary)
+		in := ui.TextInputBase(c.Key("global-search"), &s.keyword).Grow(1).FocusRing(false).
+			Placeholder("搜索节目、单集或用户").PlaceholderColor(tk.TextPlaceholder).FontSize(13)
+		if in.Changed() {
+			s.SearchLive()
+		}
 		if in.Submitted() {
 			s.Search(s.keyword)
-			s.Navigate(RouteSearch, "", "")
+		}
+		if s.SearchLoading() {
+			feedback.Spin(c, feedback.SpinProps{Size: theme.Small}, nil)
 		}
 	})
 }
@@ -152,8 +179,10 @@ func contentCard(c *ui.Context, s *State) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Grow(1).Basis(0).MinHeight(0).MinWidth(0).Margin(8).
 		Radius(tk.BorderRadiusLG).Background(tk.BgContainer).Border(1, tk.Border).Clip().Children(func() {
+		// The scroll area must own the remaining height; otherwise its viewport
+		// grows with the content and the wheel has nothing to scroll.
 		layout.ScrollArea(c, layout.ScrollAreaProps{Fade: true}, func() {
-			ui.Column(c).Key(pageKey(s)).FillWidth().Padding(24).Gap(14).Transition(pageFade).Children(func() {
+			ui.Column(c).Key(pageKey(s)).FillWidth().Padding(22).Gap(16).Transition(pageFade).Children(func() {
 				switch s.Route() {
 				case RouteHome:
 					homePage(c, s)
@@ -177,7 +206,7 @@ func contentCard(c *ui.Context, s *State) {
 					homePage(c, s)
 				}
 			})
-		})
+		}).Grow(1).Basis(0).MinHeight(0)
 	})
 }
 

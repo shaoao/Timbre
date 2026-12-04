@@ -3,7 +3,9 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -28,12 +30,46 @@ func homePage(c *ui.Context, s *State) {
 		return
 	}
 
+	greetingHero(c, s)
+
+	// Continue where the listener left off: the subscription list is already
+	// in memory, so this section costs no extra request.
+	subs := s.Subscriptions()
+	if len(subs) > 0 {
+		updates := append([]api.Podcast(nil), subs...)
+		sort.SliceStable(updates, func(i, j int) bool {
+			return updates[i].LatestEpisodePubDate > updates[j].LatestEpisodePubDate
+		})
+		if len(updates) > 12 {
+			updates = updates[:12]
+		}
+		sectionHeader(c, "订阅更新", "查看全部", func() { s.Navigate(RouteSubscription, "", "") })
+		ui.ScrollHorizontal(c).Height(200).Children(func() {
+			ui.Row(c).Gap(14).Children(func() {
+				for i, pod := range updates {
+					podcastCard(c, s, fmt.Sprintf("upd-%s-%d", pod.PID, i), pod, 124)
+				}
+			})
+		})
+	}
+
+	if played := s.Played(); len(played) > 0 {
+		sectionHeader(c, "继续收听", "全部", func() { s.Navigate(RouteProfile, "", s.CurrentUser().UID) })
+		ui.ScrollHorizontal(c).Height(100).Children(func() {
+			ui.Row(c).Gap(10).Children(func() {
+				for i, ep := range played {
+					episodeCard(c, s, fmt.Sprintf("cont-%s-%d", ep.EID, i), ep, 320)
+				}
+			})
+		})
+	}
+
 	if len(home.Popular) > 0 {
 		sectionHeader(c, "大家都在听", "换一换", s.RefreshPopular)
 		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.Popular {
-					episodeCard(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, 330)
+					episodeCard(c, s, fmt.Sprintf("popular-%s-%d", ep.EID, i), ep, 340)
 				}
 			})
 		})
@@ -43,7 +79,7 @@ func homePage(c *ui.Context, s *State) {
 		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.EditorPicks {
-					episodeCard(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, 330)
+					episodeCard(c, s, fmt.Sprintf("editor-%s-%d", ep.EID, i), ep, 340)
 				}
 			})
 		})
@@ -64,7 +100,7 @@ func homePage(c *ui.Context, s *State) {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, pick := range home.Likes {
 					ep := pick.Episode
-					episodeCard(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, 330)
+					episodeCard(c, s, fmt.Sprintf("like-%s-%d", ep.EID, i), ep, 340)
 				}
 			})
 		})
@@ -74,28 +110,57 @@ func homePage(c *ui.Context, s *State) {
 		ui.ScrollHorizontal(c).Height(100).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				for i, ep := range home.NewPodcasts {
-					episodeCard(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, 330)
+					episodeCard(c, s, fmt.Sprintf("new-%s-%d", ep.EID, i), ep, 340)
 				}
 			})
 		})
 	}
 }
 
+// greetingHero is the soft identity banner at the top of the discover page.
+func greetingHero(c *ui.Context, s *State) {
+	tk := theme.TokensOf(c)
+	user := s.CurrentUser()
+	hour := time.Now().Hour()
+	greet := "晚上好"
+	switch {
+	case hour < 6:
+		greet = "夜深了"
+	case hour < 11:
+		greet = "早上好"
+	case hour < 14:
+		greet = "中午好"
+	case hour < 18:
+		greet = "下午好"
+	}
+	name := user.Nickname
+	if name == "" {
+		name = "朋友"
+	}
+	ui.Row(c).FillWidth().Padding(20, 22).Radius(20).Gap(16).AlignItems(ui.Center).
+		Background(tk.Yellow.Alpha(0.16)).Border(1, tk.Yellow.Alpha(0.28)).Children(func() {
+		if user.Avatar.Picture.PicURL != "" {
+			roundCover(c, "home-avatar", user.Avatar.Picture.PicURL, 48)
+		}
+		ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
+			display.Text(c, fmt.Sprintf("%s，%s", greet, name), display.TextProps{Strong: true}).FontSize(20)
+			label(c, "今天想听点什么？在顶部搜索，或从下面的推荐开始。", true)
+		})
+	})
+}
+
 func searchPage(c *ui.Context, s *State) {
 	data, keyword, tab := s.SearchView()
-	pageHeading(c, "搜索", "搜索节目、单集与用户")
-	input := field.Input(c, &s.keyword, field.InputProps{
-		Placeholder: "输入关键词，回车搜索", Prefix: lucide.Search(),
-	})
-	if action.Button(c, "搜索", action.ButtonProps{Variant: action.Primary}).Clicked() || input.Submitted() {
-		s.Search(s.keyword)
-	}
 	if keyword == "" {
-		emptyState(c, "搜索小宇宙", "输入关键词开始搜索")
+		emptyState(c, "搜索小宇宙", "在上方搜索框输入节目、单集或用户")
 		return
 	}
+	pageHeading(c, "搜索结果", fmt.Sprintf("“%s” 的相关内容", keyword))
 	if data.Loading {
-		feedback.Spin(c, feedback.SpinProps{}, nil)
+		ui.Column(c).FillWidth().Padding(60, 0).AlignItems(ui.Center).Gap(12).Children(func() {
+			feedback.Spin(c, feedback.SpinProps{Size: theme.Large}, nil)
+			label(c, "正在为你搜索…", true)
+		})
 		return
 	}
 	items := []nav.TabItem{
@@ -340,7 +405,15 @@ func profilePage(c *ui.Context, s *State) {
 				}
 				ui.Row(c).Gap(8).Padding(0, 8, 0, 0).Children(func() {
 					if self {
-						if action.Button(c, "退出登录", action.ButtonProps{Size: theme.Small}).Clicked() {
+						dk := theme.TokensOf(c)
+						logout := ui.ButtonBase(c.Key("logout-btn")).Height(28).PaddingX(12).Radius(8).
+							Cursor(ui.CursorPointer).Background(dk.Error.Alpha(0.12)).
+							TextColor(dk.Error).Border(1, dk.Error.Alpha(0.28)).
+							Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true}).
+							Children(func() {
+								ui.Text(c, "退出登录").FontSize(12)
+							})
+						if logout.Clicked() {
 							s.AskConfirm("退出登录", "确定要退出当前账号吗？", s.Logout)
 						}
 					} else {

@@ -6,9 +6,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The original client puts the four sections in the top bar; the old sidebar
-// is gone and status messages no longer live in the title bar.
-func TestRootTopNavigation(t *testing.T) {
+// The shell now keeps navigation in the floating icon rail and search in the
+// middle of the title bar. Status messages must not leak into the title bar.
+func TestRootShell(t *testing.T) {
 	s := testState()
 	s.mu.Lock()
 	s.loggedIn = true
@@ -21,10 +21,11 @@ func TestRootTopNavigation(t *testing.T) {
 	}, 1200, 760)
 	tt.Frame()
 
-	for _, want := range []string{"首页", "订阅", "收藏", "设置"} {
-		if !tt.HasText(want) {
-			t.Fatalf("top navigation missing %q: %v", want, tt.Texts())
-		}
+	if !tt.HasText("设置") {
+		t.Fatalf("title bar missing settings: %v", tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, ""); !ok {
+		t.Fatalf("title bar missing centered search: %v", tt.Texts())
 	}
 	if tt.HasText("不该出现在左上角的提示") {
 		t.Fatal("title bar still renders status messages")

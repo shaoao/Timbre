@@ -116,6 +116,7 @@ type State struct {
 	search    searchData
 	keyword   string
 	searchTab int
+	searchSeq int
 
 	subscriptions []api.Podcast
 	favEpisodes   []api.Episode
@@ -316,6 +317,15 @@ func (s *State) Bootstrap() {
 		go func() { _ = s.refreshStats(user.UID) }()
 		go func() { _ = s.refreshPreference() }()
 		s.LoadHome()
+		s.LoadSubscriptions()
+		go func() {
+			if list, err := s.client.PlayedList(user.UID); err == nil {
+				s.mu.Lock()
+				s.played = list
+				s.mu.Unlock()
+				s.invalidate()
+			}
+		}()
 		s.restoreLastPlay()
 		s.setBooting(false)
 		s.setRoute(RouteHome)
@@ -923,34 +933,74 @@ func (s *State) Picks() []api.Episode {
 func (s *State) Search(keyword string) {
 	s.mu.Lock()
 	s.keyword = keyword
-	s.search.Loading = true
+	s.searchSeq++
+	seq := s.searchSeq
+	s.search.Loading = strings.TrimSpace(keyword) != ""
 	s.mu.Unlock()
 	s.invalidate()
 	if strings.TrimSpace(keyword) == "" {
 		return
 	}
-	s.goDo(func() {
-		var podcasts []api.Podcast
-		var episodes []api.Episode
-		var users []api.User
-		for _, typ := range []string{"PODCAST", "EPISODE", "USER"} {
-			list, err := s.client.Search(keyword, typ, nil)
-			if err != nil {
-				continue
-			}
-			switch typ {
-			case "PODCAST":
-				_ = json.Unmarshal(list.Data, &podcasts)
-			case "EPISODE":
-				_ = json.Unmarshal(list.Data, &episodes)
-			case "USER":
-				_ = json.Unmarshal(list.Data, &users)
-			}
+	s.goDo(func() { s.searchNow(keyword, seq) })
+}
+
+// SearchLive is the type-ahead path used by the top bar: it switches to the
+// results page at once and debounces the request so typing stays light.
+func (s *State) SearchLive() {
+	s.mu.Lock()
+	kw := s.keyword
+	s.searchSeq++
+	seq := s.searchSeq
+	s.route = RouteSearch
+	s.search.Loading = strings.TrimSpace(kw) != ""
+	s.mu.Unlock()
+	s.invalidate()
+	if strings.TrimSpace(kw) == "" {
+		return
+	}
+	go func() {
+		time.Sleep(320 * time.Millisecond)
+		s.mu.RLock()
+		current := s.searchSeq
+		s.mu.RUnlock()
+		if current != seq {
+			return
 		}
-		s.mu.Lock()
+		s.searchNow(kw, seq)
+	}()
+}
+
+func (s *State) searchNow(keyword string, seq int) {
+	var podcasts []api.Podcast
+	var episodes []api.Episode
+	var users []api.User
+	for _, typ := range []string{"PODCAST", "EPISODE", "USER"} {
+		list, err := s.client.Search(keyword, typ, nil)
+		if err != nil {
+			continue
+		}
+		switch typ {
+		case "PODCAST":
+			_ = json.Unmarshal(list.Data, &podcasts)
+		case "EPISODE":
+			_ = json.Unmarshal(list.Data, &episodes)
+		case "USER":
+			_ = json.Unmarshal(list.Data, &users)
+		}
+	}
+	s.mu.Lock()
+	// A newer keystroke won; drop this late answer.
+	if s.searchSeq == seq {
 		s.search = searchData{Podcasts: podcasts, Episodes: episodes, Users: users}
-		s.mu.Unlock()
-	})
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *State) SearchLoading() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.search.Loading
 }
 
 func (s *State) SearchView() (searchData, string, int) {
